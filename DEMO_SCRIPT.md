@@ -30,7 +30,8 @@ A ~4-minute walkthrough for hackathon judges.
 ## 3. Verify a source citation (30s)
 
 - In **Deadlines**, click a citation chip (e.g. "Page 1") to see the exact quotation and navigate to the source page.
-- Emphasise: every claim is verified against the document; unverifiable quotes are flagged.
+- Emphasise: every claim is verified against the document; unverifiable quotes are flagged. A quote that changes a date, an amount or a "not" fails verification even if every other word matches.
+- For your own uploads, **Source Document → Original file** shows the actual PDF page (or image) next to the extracted text.
 
 ## 4. Approve a task (30s)
 
@@ -40,12 +41,13 @@ A ~4-minute walkthrough for hackathon judges.
 ## 5. Ask the AI (45s)
 
 - Open **AI Assistant**, confirm the sample document is selected as context.
-- Ask: *"What is the final submission date?"* and *"What documents do I need?"*
+- Ask: *"What is the final submission date?"*, then the follow-up *"and what if it's late?"* (it remembers the subject), then *"What documents do I need?"*
+- Reload the page: the conversation is still there.
 - Show the grounded answer with clickable source citations.
 
 ## 6. Export a calendar event (20s)
 
-- In **Tasks & Deadlines**, click the calendar icon on a task to download a valid `.ics` file.
+- In **Tasks & Deadlines**, click the calendar icon on a task to download a valid `.ics` file. Each event carries alarms (at your reminder lead time and on the day), so the phone's calendar reminds the student even when NoticePilot is closed.
 
 ## 7. Cross-document comparison (30s)
 
@@ -53,7 +55,7 @@ A ~4-minute walkthrough for hackathon judges.
 
 ## 8. Wrap up (20s)
 
-- Reiterate: documents stay in the browser; only extracted text goes to Gemini; secrets stay server-side.
+- Reiterate: documents stay in the browser; only extracted text goes to Gemini (for chat, only the passages that match the question); secrets stay server-side.
 - Mention the settings page (backup/restore, privacy) and that a real key switches on the full live pipeline.
 
 ## Live-AI bonus (if a key is configured)

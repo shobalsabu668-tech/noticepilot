@@ -11,11 +11,15 @@ export const MAX_CHUNK_CHARS = 30_000;
 /** Total document text accepted for one analysis (all of it goes to the model). */
 export const MAX_ANALYZE_TEXT_CHARS = 120_000;
 /**
- * Total document text accepted for one chat request. Only the top retrieved
- * excerpts are sent to the model; the rest is used for retrieval and quote
- * verification, so this is a server-work bound, not a prompt size.
+ * Total excerpt text accepted for one chat request. The browser picks the
+ * passages relevant to the question and sends only those (a handful of pages
+ * at most), never the whole document.
  */
-export const MAX_CHAT_TEXT_CHARS = 500_000;
+export const MAX_CHAT_TEXT_CHARS = 80_000;
+/** Most excerpts accepted for one question. */
+export const MAX_CHAT_EXCERPTS = 12;
+/** Earlier messages sent with a question, for follow-ups. */
+export const MAX_CHAT_HISTORY = 6;
 /** Total document text accepted for one comparison (used for quote verification only). */
 export const MAX_COMPARE_TEXT_CHARS = 500_000;
 
@@ -30,6 +34,8 @@ export const chunkPayloadSchema = z.object({
 export const analyzeRequestSchema = z.object({
   chunks: z.array(chunkPayloadSchema).min(1, "No document text provided").max(60),
   format: z.enum(["pdf", "docx", "txt", "image"]),
+  /** Read ambiguous numeric dates (03/04/2026) day first (default) or month first. */
+  dayFirst: z.boolean().optional(),
   metadata: z
     .object({
       author: z.string().max(500).optional(),
@@ -40,19 +46,31 @@ export const analyzeRequestSchema = z.object({
     .optional(),
 });
 
+export const chatExcerptSchema = z.object({
+  documentId: z.string().min(1).max(200),
+  documentName: z.string().max(500).default("Document"),
+  chunkId: z.string().max(200).optional(),
+  page: z.number().int().positive().nullable().optional().default(null),
+  section: z.string().max(500).nullable().optional().default(null),
+  text: z.string().min(1).max(MAX_CHUNK_CHARS, "An excerpt is too large"),
+});
+
 export const chatRequestSchema = z.object({
   question: z.string().min(1, "Question is empty").max(2000),
-  documents: z
+  history: z
     .array(
       z.object({
-        id: z.string().min(1).max(200),
-        name: z.string().max(500).default("Document"),
-        chunks: z.array(chunkPayloadSchema).min(1).max(60),
+        role: z.enum(["user", "assistant"]),
+        content: z.string().max(4000),
       }),
     )
-    .min(1, "No document context provided")
-    .max(20),
+    .max(MAX_CHAT_HISTORY)
+    .optional()
+    .default([]),
+  excerpts: z.array(chatExcerptSchema).min(1, "No document excerpts provided").max(MAX_CHAT_EXCERPTS),
 });
+
+export type ChatExcerptPayload = z.infer<typeof chatExcerptSchema>;
 
 const analysisPayloadSchema = z.object({
   document: z
@@ -60,7 +78,8 @@ const analysisPayloadSchema = z.object({
       title: z.string().max(500).default(""),
       summary: z.string().max(5_000).default(""),
     })
-    .default({}),
+    // zod 4: `prefault` parses the fallback, so the inner defaults apply.
+    .prefault({}),
   dates: z
     .array(
       z.object({

@@ -68,6 +68,18 @@ function detectIntents(question: string): Intent[] {
   return INTENTS.filter(([, re]) => re.test(question)).map(([id]) => id);
 }
 
+const FOLLOW_UP =
+  /^(?:and|also|what about|how about|then|so|but)|(?:it|its|that|this|those|these|they|them|there|same|one)/i;
+
+/**
+ * A question that only makes sense after the previous one: "and the fee for
+ * that?", "when is it due?". Short questions with few content words count too.
+ */
+export function looksLikeFollowUp(question: string): boolean {
+  const words = significantTokens(question).filter((t) => !INTENT_WORDS.has(t));
+  return FOLLOW_UP.test(question.trim()) || words.length <= 1;
+}
+
 function focusTokens(question: string): string[] {
   return significantTokens(question).filter((t) => !INTENT_WORDS.has(t));
 }
@@ -239,7 +251,16 @@ const LEAD: Record<Intent, string> = {
   summary: "Most important:",
 };
 
-export function answerOffline(question: string, documents: StoredDocument[]): ChatResult {
+export function answerOffline(
+  question: string,
+  documents: StoredDocument[],
+  opts: { previousQuestion?: string | null } = {},
+): ChatResult {
+  // A follow-up borrows the subject of the previous question: "When is the
+  // assignment due?" then "and what happens if it's late?".
+  const previous = opts.previousQuestion?.trim() || null;
+  const followUp = previous !== null && looksLikeFollowUp(question);
+  const context = followUp ? `${previous} ${question}` : question;
   const docs = documents.filter((d) => d.chunks.length > 0);
   if (docs.length === 0) {
     return {
@@ -252,7 +273,8 @@ export function answerOffline(question: string, documents: StoredDocument[]): Ch
     };
   }
 
-  const intents = detectIntents(question);
+  let intents = detectIntents(question);
+  if (intents.length === 0 && followUp) intents = detectIntents(previous!);
   const primary = intents.find((i) => i !== "summary") ?? intents[0] ?? null;
   const multi = docs.length > 1;
   const blocks: string[] = [];
@@ -264,11 +286,11 @@ export function answerOffline(question: string, documents: StoredDocument[]): Ch
     if (intents.includes("summary") && (!primary || primary === "summary" || primary === "tasks")) {
       lines.push(a.document.summary);
     }
-    let facts = primary ? factsFor(primary, doc, question) : [];
+    let facts = primary ? factsFor(primary, doc, context) : [];
     if (primary === "summary" || (intents.includes("summary") && primary === "tasks")) {
-      facts = dedupe([...facts, ...factsFor("summary", doc, question)]).slice(0, 6);
+      facts = dedupe([...facts, ...factsFor("summary", doc, context)]).slice(0, 6);
     }
-    if (facts.length === 0) facts = sentenceFacts(doc, question, 3);
+    if (facts.length === 0) facts = sentenceFacts(doc, context, 3);
     if (facts.length) {
       const lead = primary && facts[0]?.line.startsWith("“") === false ? LEAD[primary] : "The document says:";
       lines.push([lead, ...facts.map((f) => `• ${f.line}`)].join("\n"));

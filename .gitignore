@@ -43,3 +43,10 @@ next-env.d.ts
 !.vscode/extensions.json
 .idea
 *.swp
+
+# OCR worker/core and pdf.js worker, copied from node_modules by scripts/copy-ocr-assets.mjs
+/public/ocr/
+/public/pdfjs/
+
+# throwaway browser profiles (cookies, logins) from screenshot tooling
+/.thumbnail-*-profile/

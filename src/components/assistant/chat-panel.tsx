@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
   Bot,
@@ -9,26 +9,29 @@ import {
   FileText,
   Send,
   Sparkles,
+  TriangleAlert,
   User,
 } from "lucide-react";
-import type { ChatSource, StoredDocument } from "@/types";
+import type { ChatMessage, StoredDocument } from "@/types";
 import { askDocuments } from "@/lib/ai/assist";
 import { useAiStatus } from "@/hooks/useAiStatus";
 import { uid } from "@/lib/utils";
+import { deleteConversation, getConversation, putConversation } from "@/lib/storage/repositories";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { useToast } from "@/components/ui/toast";
 
-interface Message {
-  id: string;
-  role: "user" | "assistant";
-  content: string;
-  sources: ChatSource[];
-  pending?: boolean;
-  error?: boolean;
-  generalOnly?: boolean;
-  uncertainty?: string | null;
-  engine?: "ai" | "offline";
+type Message = ChatMessage;
+
+/** Most messages kept in a saved conversation. */
+const MAX_SAVED_MESSAGES = 100;
+
+/** One saved conversation per set of documents. */
+export function conversationIdFor(documents: StoredDocument[]): string {
+  return `chat:${documents
+    .map((d) => d.id)
+    .sort()
+    .join("+")}`;
 }
 
 const SUGGESTED = [
@@ -71,6 +74,43 @@ export function ChatPanel({ documents }: { documents: StoredDocument[] }) {
   const ai = useAiStatus();
 
   const hasContext = documents.length > 0;
+  const conversationId = useMemo(() => conversationIdFor(documents), [documents]);
+  const messagesRef = useRef<Message[]>([]);
+  messagesRef.current = messages;
+
+  // Load the saved conversation for these documents.
+  useEffect(() => {
+    let cancelled = false;
+    setMessages([]);
+    lastQuestion.current = null;
+    if (!hasContext) return;
+    void getConversation(conversationId)
+      .then((conv) => {
+        if (cancelled || !conv) return;
+        const saved = conv.messages.filter((m) => !m.pending);
+        setMessages(saved);
+        lastQuestion.current = [...saved].reverse().find((m) => m.role === "user")?.content ?? null;
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [conversationId, hasContext]);
+
+  const save = (next: Message[]) => {
+    const kept = next.filter((m) => !m.pending).slice(-MAX_SAVED_MESSAGES);
+    if (kept.length === 0) return;
+    const now = Date.now();
+    const title = kept.find((m) => m.role === "user")?.content.slice(0, 80) ?? "Conversation";
+    void putConversation({
+      id: conversationId,
+      title,
+      documentIds: documents.map((d) => d.id),
+      messages: kept,
+      createdAt: kept[0]?.createdAt ?? now,
+      updatedAt: now,
+    }).catch(() => undefined);
+  };
 
   const send = async (text: string) => {
     const q = text.trim();
@@ -79,10 +119,17 @@ export function ChatPanel({ documents }: { documents: StoredDocument[] }) {
     setInput("");
     setSending(true);
 
+    // Earlier exchanges, so a follow-up ("and the fee for that?") makes sense.
+    const history = messagesRef.current
+      .filter((m) => !m.pending && !m.error)
+      .map((m) => ({ role: m.role, content: m.content }));
+
+    const now = Date.now();
     const userMsg: Message = {
       id: uid("msg"),
       role: "user",
       content: q,
+      createdAt: now,
       sources: [],
     };
     const pendingId = uid("msg");
@@ -93,6 +140,7 @@ export function ChatPanel({ documents }: { documents: StoredDocument[] }) {
         id: pendingId,
         role: "assistant",
         content: "",
+        createdAt: now,
         sources: [],
         pending: true,
       },
@@ -101,36 +149,30 @@ export function ChatPanel({ documents }: { documents: StoredDocument[] }) {
       scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight });
     });
 
+    const settle = (patch: Partial<Message>) => {
+      setMessages((prev) => {
+        const next = prev.map((m) => (m.id === pendingId ? { ...m, ...patch, pending: false, createdAt: Date.now() } : m));
+        save(next);
+        return next;
+      });
+    };
+
     try {
-      const res = await askDocuments(q, documents);
-      setMessages((prev) =>
-        prev.map((m) =>
-          m.id === pendingId
-            ? {
-                ...m,
-                content: res.answer,
-                sources: res.sources,
-                pending: false,
-                generalOnly: res.generalOnly,
-                uncertainty: res.uncertainty,
-                engine: res.engine,
-              }
-            : m,
-        ),
-      );
+      const res = await askDocuments(q, documents, history);
+      settle({
+        content: res.answer,
+        sources: res.sources,
+        generalOnly: res.generalOnly,
+        uncertainty: res.uncertainty,
+        engine: res.engine,
+        grounded: res.grounded,
+        unmatchedQuotes: res.unmatchedQuotes ?? 0,
+      });
     } catch (err) {
-      setMessages((prev) =>
-        prev.map((m) =>
-          m.id === pendingId
-            ? {
-                ...m,
-                content: err instanceof Error ? err.message : "Request failed.",
-                pending: false,
-                error: true,
-              }
-            : m,
-        ),
-      );
+      settle({
+        content: err instanceof Error ? err.message : "Request failed.",
+        error: true,
+      });
     } finally {
       setSending(false);
     }
@@ -169,6 +211,7 @@ export function ChatPanel({ documents }: { documents: StoredDocument[] }) {
             onClick={() => {
               setMessages([]);
               lastQuestion.current = null;
+              void deleteConversation(conversationId).catch(() => undefined);
             }}
           >
             <Eraser className="h-3.5 w-3.5" /> Clear
@@ -307,6 +350,23 @@ function MessageBubble({
         )}
         {!isUser && !message.pending && message.uncertainty && !message.error && (
           <p className="text-xs text-amber-600">{message.uncertainty}</p>
+        )}
+        {!isUser &&
+          !message.pending &&
+          !message.error &&
+          message.engine === "ai" &&
+          message.grounded === false &&
+          !message.generalOnly && (
+            <p className="flex items-start gap-1.5 rounded-md bg-amber-50 px-2 py-1.5 text-left text-xs text-amber-700">
+              <TriangleAlert className="mt-px h-3.5 w-3.5 shrink-0" aria-hidden />
+              This answer couldn&apos;t be matched to a passage in your document. Check the source before relying on it.
+            </p>
+          )}
+        {!isUser && !message.pending && !message.error && message.grounded && (message.unmatchedQuotes ?? 0) > 0 && (
+          <p className="text-[11px] text-ink-400">
+            {message.unmatchedQuotes} quoted passage{message.unmatchedQuotes === 1 ? "" : "s"} couldn&apos;t be found in
+            the document and {message.unmatchedQuotes === 1 ? "was" : "were"} left out.
+          </p>
         )}
 
         {!isUser && message.sources.length > 0 && (

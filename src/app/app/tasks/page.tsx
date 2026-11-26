@@ -18,8 +18,8 @@ import type { Task } from "@/types";
 import { useDocuments, useSettings, useTasks } from "@/hooks/useStore";
 import { deleteTask, updateTask } from "@/lib/storage/repositories";
 import { bucketDeadline } from "@/lib/dates";
-import { filterTasks, sortTasks } from "@/lib/tasks/logic";
-import { buildIcsCalendar, downloadIcsFile } from "@/lib/export/ics";
+import { effectivePriority, filterTasks, sortTasks } from "@/lib/tasks/logic";
+import { buildIcsCalendar, datedTasks, downloadIcsFile } from "@/lib/export/ics";
 import { celebrate } from "@/lib/fx/celebrate";
 import {
   PERMISSION_FAILURE_MESSAGES,
@@ -72,6 +72,7 @@ export default function TasksPage() {
           timezone: settings.timezone,
         }),
         sort,
+        { timezone: settings.timezone },
       ),
     [tasks, filter, query, sort, documentFilter, settings.timezone],
   );
@@ -97,18 +98,38 @@ export default function TasksPage() {
   };
 
   const exportSelected = () => {
-    const list = tasks.filter((t) => selected.has(t.id));
-    if (list.length === 0) {
+    const chosen = tasks.filter((t) => selected.has(t.id));
+    if (chosen.length === 0) {
       toast("Select at least one task to export.", "info");
       return;
     }
-    downloadIcsFile(buildIcsCalendar(list, { documentNames: docName }), "noticepilot-tasks");
-    toast(`Exported ${list.length} event${list.length === 1 ? "" : "s"} to your calendar.`, "success");
+    const list = datedTasks(chosen);
+    const skipped = chosen.length - list.length;
+    if (list.length === 0) {
+      toast("None of the selected tasks has a due date, so there's nothing to put in a calendar.", "info");
+      return;
+    }
+    downloadIcsFile(
+      buildIcsCalendar(list, { documentNames: docName, leadHours: settings.notifications.reminderLeadHours }),
+      "noticepilot-tasks",
+    );
+    toast(
+      `Exported ${list.length} event${list.length === 1 ? "" : "s"} with reminders to your calendar.` +
+        (skipped ? ` ${skipped} task${skipped === 1 ? " has" : "s have"} no due date and ${skipped === 1 ? "was" : "were"} left out.` : ""),
+      "success",
+    );
   };
 
   const exportOne = (t: Task) => {
-    downloadIcsFile(buildIcsCalendar([t], { documentNames: docName }), t.title);
-    toast("Calendar event downloaded.", "success");
+    if (datedTasks([t]).length === 0) {
+      toast("Add a due date to this task to put it in your calendar.", "info");
+      return;
+    }
+    downloadIcsFile(
+      buildIcsCalendar([t], { documentNames: docName, leadHours: settings.notifications.reminderLeadHours }),
+      t.title,
+    );
+    toast("Calendar event with reminders downloaded.", "success");
   };
 
   const requestNotifications = async () => {
@@ -300,7 +321,7 @@ function TaskRow({
         </p>
         {task.description && <p className="mt-0.5 text-sm text-ink-500">{task.description}</p>}
         <div className="mt-2 flex flex-wrap items-center gap-2">
-          <PriorityBadge priority={task.priority} />
+          <PriorityBadge priority={effectivePriority(task, new Date(), timezone)} />
           <DeadlineBadge iso={task.dueDate} dateFormat={dateFormat} timezone={timezone} />
           {task.requiresConfirmation && (
             <span className="inline-flex items-center gap-1 text-xs font-medium text-amber-600">
@@ -326,7 +347,14 @@ function TaskRow({
         <button type="button" onClick={onEdit} className="rounded-md p-1.5 text-ink-400 hover:bg-ink-100 hover:text-ink-700" aria-label="Edit task">
           <Pencil className="h-4 w-4" />
         </button>
-        <button type="button" onClick={onExport} className="rounded-md p-1.5 text-ink-400 hover:bg-ink-100 hover:text-ink-700" aria-label="Export to calendar">
+        <button
+          type="button"
+          onClick={onExport}
+          disabled={!task.dueDate}
+          title={task.dueDate ? "Export to calendar" : "Add a due date to export this task"}
+          className="rounded-md p-1.5 text-ink-400 hover:bg-ink-100 hover:text-ink-700 disabled:cursor-not-allowed disabled:opacity-40"
+          aria-label="Export to calendar"
+        >
           <CalendarPlus className="h-4 w-4" />
         </button>
         <button type="button" onClick={onDelete} className="rounded-md p-1.5 text-ink-400 hover:bg-rose-50 hover:text-rose-600" aria-label="Delete task">

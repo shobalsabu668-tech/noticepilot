@@ -44,25 +44,20 @@ export async function generateJsonText(
   options: GenerateJsonOptions = {},
 ): Promise<string> {
   const model = createModel(systemInstruction);
-
-  try {
-    const result = await model.generateContent(
-      {
-        contents: [{ role: "user", parts: [{ text: prompt }] }],
-        generationConfig: {
-          temperature: options.temperature ?? 0.1,
-          maxOutputTokens: options.maxOutputTokens ?? 8192,
-          responseMimeType: "application/json",
-        },
+  const result = await model.generateContent(
+    {
+      contents: [{ role: "user", parts: [{ text: prompt }] }],
+      generationConfig: {
+        temperature: options.temperature ?? 0.1,
+        maxOutputTokens: options.maxOutputTokens ?? 8192,
+        responseMimeType: "application/json",
       },
-      { timeout: options.timeoutMs ?? 60_000 },
-    );
-    const text = result.response.text();
-    if (!text) throw new Error("The AI returned an empty response.");
-    return text;
-  } finally {
-    /* no-op */
-  }
+    },
+    { timeout: options.timeoutMs ?? 60_000 },
+  );
+  const text = result.response.text();
+  if (!text) throw new Error("The AI returned an empty response.");
+  return text;
 }
 
 /** Map raw provider errors to user-safe messages (never leak keys or stack traces). */

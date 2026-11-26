@@ -35,7 +35,15 @@ import {
   type CursorPref,
   type CursorStatus,
 } from "@/lib/fx/cursorPref";
-import { SUPPORTED_TIMEZONES } from "@/constants";
+import { OCR_LANGUAGES, SUPPORTED_TIMEZONES } from "@/constants";
+import { formatBytes } from "@/lib/utils";
+import {
+  lastBackupAt,
+  recordBackup,
+  requestPersistentStorage,
+  storageStatus,
+  type StorageStatus,
+} from "@/lib/storage/persistence";
 import { Button } from "@/components/ui/button";
 import { Card, SectionLabel } from "@/components/ui/card";
 import { Field, Input, Select } from "@/components/ui/input";
@@ -53,9 +61,13 @@ export default function SettingsPage() {
   const [restoreMode, setRestoreMode] = useState<RestoreMode>("merge");
   const [restoring, setRestoring] = useState(false);
   const importRef = useRef<HTMLInputElement>(null);
+  const [storage, setStorage] = useState<StorageStatus | null>(null);
+  const [lastBackup, setLastBackup] = useState<number | null>(null);
 
   useEffect(() => {
     checkAiStatus().then(setAiStatus).catch(() => undefined);
+    storageStatus().then(setStorage).catch(() => undefined);
+    setLastBackup(lastBackupAt());
   }, []);
 
   const exportData = async () => {
@@ -64,7 +76,22 @@ export default function SettingsPage() {
       JSON.stringify(backup, null, 2),
       `noticepilot-backup-${new Date().toISOString().slice(0, 10)}`,
     );
+    recordBackup();
+    setLastBackup(Date.now());
     toast("Backup exported.", "success");
+  };
+
+  const keepData = async () => {
+    const granted = await requestPersistentStorage();
+    setStorage(await storageStatus().catch(() => null));
+    toast(
+      granted
+        ? "This browser will keep NoticePilot's data."
+        : granted === null
+          ? "This browser can't promise to keep site data. Export a backup regularly."
+          : "The browser declined for now. It may agree once you've used NoticePilot more, or after you bookmark or install it. Keep a backup in the meantime.",
+      granted ? "success" : "info",
+    );
   };
 
   // Step 1: read and fully validate the file. Nothing in storage changes here.
@@ -170,6 +197,16 @@ export default function SettingsPage() {
                 <option value="iso">YYYY-MM-DD</option>
               </Select>
             </Field>
+            <Field label="Language of scanned documents (OCR)">
+              <Select
+                value={settings.ocrLanguage ?? "eng"}
+                onChange={(e) => updateSettings({ ocrLanguage: e.target.value })}
+              >
+                {OCR_LANGUAGES.map((l) => (
+                  <option key={l.value} value={l.value}>{l.label}</option>
+                ))}
+              </Select>
+            </Field>
             <Field label="Reminder lead time (hours)">
               <Input
                 type="number"
@@ -212,9 +249,10 @@ export default function SettingsPage() {
               Browser notifications
             </label>
             <p className="text-xs leading-relaxed text-ink-500">
-              You get one reminder per open task when its deadline is within the lead time.
-              Reminders are checked while NoticePilot is open in a browser tab, so a closed tab
-              cannot deliver them.
+              You get a reminder when a deadline comes within the lead time, another on the day, and
+              one if it passes while the task is still open. These are shown while NoticePilot is open
+              in a browser tab. For reminders on your phone even when NoticePilot is closed, export your
+              tasks to your calendar: each event carries alarms at the same lead time.
             </p>
             <div className="border-t border-ink-100 pt-4">
               <CursorSetting />
@@ -252,8 +290,34 @@ export default function SettingsPage() {
             </div>
             <div className="space-y-3 px-5 py-4 text-sm">
               <p className="text-xs text-ink-500">
-                {documents.length} documents · {tasks.length} tasks stored locally in this browser.
+                {documents.length} documents · {tasks.length} tasks stored locally in this browser
+                {storage?.usageBytes ? ` (${formatBytes(storage.usageBytes)} used)` : ""}.
               </p>
+              <div className="rounded-lg bg-ink-50 px-3 py-2 text-xs leading-relaxed text-ink-600">
+                {storage?.persisted ? (
+                  <p>This browser has agreed to keep NoticePilot&apos;s data.</p>
+                ) : (
+                  <div className="space-y-2">
+                    <p>
+                      The browser may clear this data when space runs low, and Safari clears it after
+                      7 days without a visit. Ask it to keep the data, and export a backup regularly.
+                    </p>
+                    {storage?.persisted === false && (
+                      <Button variant="outline" size="sm" onClick={keepData}>
+                        <ShieldCheck className="h-3.5 w-3.5" /> Keep my data
+                      </Button>
+                    )}
+                  </div>
+                )}
+                <p className="mt-1.5">
+                  Last backup:{" "}
+                  {lastBackup
+                    ? new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", year: "numeric" }).format(lastBackup)
+                    : "never"}
+                  . Backups include documents, tasks, conversations and settings, but not the original
+                  files.
+                </p>
+              </div>
               <div className="flex flex-wrap gap-2">
                 <Button variant="outline" onClick={exportData}>
                   <Download className="h-4 w-4" /> Export backup
@@ -296,8 +360,9 @@ export default function SettingsPage() {
             not uploaded to or stored on a NoticePilot server.
           </p>
           <p>
-            · When AI analysis or chat is requested, the extracted <em>text</em> of the selected
-            documents is sent to the configured AI provider (Google Gemini) to generate answers.
+            · When AI analysis or comparison is requested, the extracted <em>text</em> of the selected
+            documents is sent to the configured AI provider (Google Gemini). For chat, only the passages
+            that match your question (and your last few messages) are sent.
           </p>
           <p>
             · The application does not intentionally store original documents on its backend, and
@@ -306,6 +371,11 @@ export default function SettingsPage() {
           <p>
             · External AI providers have their own privacy and data-retention policies. Please
             review them before uploading sensitive documents.
+          </p>
+          <p>
+            · Data is kept in this browser profile and isn&apos;t encrypted or locked. On a shared or lab
+            computer, export a backup and use <strong>Clear all local data</strong> before you leave,
+            or use a private window.
           </p>
         </div>
       </Card>
@@ -322,8 +392,9 @@ export default function SettingsPage() {
         }
       >
         <p className="text-sm text-ink-600">
-          This permanently deletes all documents, tasks and conversations stored in this browser.
-          This action cannot be undone. Consider exporting a backup first.
+          This permanently deletes everything NoticePilot keeps in this browser: documents and their
+          original files, tasks, conversations, settings and reminder history. It cannot be undone.
+          Consider exporting a backup first.
         </p>
       </Modal>
 

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AnalysisResult } from "@/types";
-import { analyzeOffline } from "@/lib/offline/analyze";
-import { buildDemoDocument } from "@/lib/demo/seed";
+import { analyzeOffline, MAX_OFFLINE_TASKS, mostlyNotEnglish } from "@/lib/offline/analyze";
+import { buildDemoDocument, DEMO_WRITTEN_FOR_DATE } from "@/lib/demo/seed";
 import { verifyQuote } from "@/lib/extraction/quoteVerify";
 import {
   ASSIGNMENT_BRIEF_TXT,
@@ -29,7 +29,7 @@ function allSources(a: AnalysisResult) {
 const dated = (a: AnalysisResult) => Object.fromEntries(a.dates.filter((d) => d.normalisedDate).map((d) => [d.title, d.normalisedDate]));
 
 describe("analyzeOffline — demo notice", () => {
-  const demo = buildDemoDocument();
+  const demo = buildDemoDocument(DEMO_WRITTEN_FOR_DATE);
   const a = analyzeOffline({ chunks: demo.chunks, format: "pdf", fileName: demo.name }, NOW);
 
   it("reads the overview", () => {
@@ -159,6 +159,24 @@ describe("analyzeOffline — other documents", () => {
       const chunks = [chunk(text)];
       const a = analyzeOffline({ chunks, format: "txt" }, NOW);
       for (const source of allSources(a)) expect(verifyQuote(source.quote, chunks).verified).toBe(true);
+    }
+  });
+});
+
+describe("analyzeOffline limits are visible", () => {
+  it("flags a document that is mostly not in English", () => {
+    const hindi = "सभी छात्रों को 30 नवंबर 2026 तक पंजीकरण पूरा करना होगा। शुल्क ₹500 है। ".repeat(8);
+    const a = analyzeOffline({ chunks: [{ id: "h", page: null, section: null, text: hindi, order: 0 }], format: "txt" }, NOW);
+    expect(a.attentionItems[0]?.title).toBe("Document isn't mainly in English");
+    expect(mostlyNotEnglish([{ id: "e", page: null, section: null, text: "All students must register. ".repeat(20), order: 0 }])).toBe(false);
+  });
+
+  it("says when it stopped listing tasks", () => {
+    const lines = Array.from({ length: MAX_OFFLINE_TASKS + 10 }, (_, i) => `Students must submit form ${i + 1} to office ${i + 1} before 30 November 2026.`).join("\n\n");
+    const a = analyzeOffline({ chunks: [{ id: "m", page: null, section: null, text: lines, order: 0 }], format: "txt" }, NOW);
+    expect(a.tasks.length).toBeLessThanOrEqual(MAX_OFFLINE_TASKS);
+    if (a.tasks.length === MAX_OFFLINE_TASKS) {
+      expect(a.attentionItems.some((x) => x.title === "More tasks than shown")).toBe(true);
     }
   });
 });

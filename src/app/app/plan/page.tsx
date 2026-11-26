@@ -35,7 +35,11 @@ export default function PlanPage() {
       toast("There are no dated tasks to add to a calendar yet.", "info");
       return;
     }
-    downloadIcsFile(buildIcsCalendar(list, { documentNames: new Map(documents.map((d) => [d.id, d.name])) }), "noticepilot-plan");
+    downloadIcsFile(buildIcsCalendar(list, {
+        documentNames: new Map(documents.map((d) => [d.id, d.name])),
+        leadHours: settings.notifications.reminderLeadHours,
+        title: "NoticePilot plan",
+      }), "noticepilot-plan");
     toast(`Calendar file with ${list.length} deadline${list.length === 1 ? "" : "s"} downloaded.`, "success");
   };
 

@@ -106,6 +106,27 @@ export const SUPPORTED_TIMEZONES = [
   "UTC",
 ];
 
+/**
+ * OCR languages offered in Settings (Tesseract codes). English is always
+ * included because notices often mix English with a regional language.
+ */
+export const OCR_LANGUAGES: { value: string; label: string }[] = [
+  { value: "eng", label: "English" },
+  { value: "eng+hin", label: "English + Hindi" },
+  { value: "eng+ben", label: "English + Bengali" },
+  { value: "eng+mar", label: "English + Marathi" },
+  { value: "eng+tam", label: "English + Tamil" },
+  { value: "eng+tel", label: "English + Telugu" },
+  { value: "eng+kan", label: "English + Kannada" },
+  { value: "eng+mal", label: "English + Malayalam" },
+  { value: "eng+guj", label: "English + Gujarati" },
+  { value: "eng+pan", label: "English + Punjabi" },
+  { value: "eng+urd", label: "English + Urdu" },
+  { value: "eng+spa", label: "English + Spanish" },
+  { value: "eng+fra", label: "English + French" },
+  { value: "eng+deu", label: "English + German" },
+];
+
 /** Short-circuit the AI when no API key is configured (demo mode). */
 export const DEMO_MODE_LABEL = "Demonstration mode";
 

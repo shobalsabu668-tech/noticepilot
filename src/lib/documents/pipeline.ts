@@ -1,9 +1,18 @@
 import type { StoredDocument } from "@/types";
 import { fileExtension, uid } from "@/lib/utils";
 import { classifyMime } from "@/lib/documents/validate";
-import { extractFile, ocrDocumentPdf } from "@/lib/documents/process";
+import { extractFile, mergeOcrPages, ocrDocumentPdf } from "@/lib/documents/process";
 import { analyzeBest, analyzeLocally } from "@/lib/ai/assist";
-import { getDocument, putDocument, updateDocument } from "@/lib/storage/repositories";
+import {
+  getDocument,
+  getSettings,
+  listTasks,
+  putDocument,
+  saveOriginalFile,
+  updateDocument,
+} from "@/lib/storage/repositories";
+import { carryOverSuggestionIds } from "@/lib/tasks/suggestions";
+import { requestPersistentStorage } from "@/lib/storage/persistence";
 import { ProcessingCancelledError, throwIfAborted } from "./cancel";
 
 export type PipelineFormat = "pdf" | "docx" | "txt" | "image";
@@ -54,8 +63,16 @@ export async function reanalyzeDocument(doc: StoredDocument): Promise<ReanalyzeO
       await updateDocument(doc.id, { status: "ready", stageLabel: "Ready" });
       throw new Error(analysis.engineNote.replace(/, so .*$/, "."));
     }
+    // Keep suggestion ids stable so tasks approved from the earlier analysis
+    // stay linked instead of being offered (and added) a second time.
+    const approved = new Set(
+      (await listTasks())
+        .filter((t) => t.documentId === doc.id && t.suggestionId)
+        .map((t) => t.suggestionId as string),
+    );
+    const tasks = carryOverSuggestionIds(doc.analysis?.tasks ?? [], analysis.tasks, approved);
     await updateDocument(doc.id, {
-      analysis,
+      analysis: { ...analysis, tasks },
       category: analysis.document.category,
       status: "ready",
       progress: 1,
@@ -125,6 +142,8 @@ export async function runPipeline(
     error: null,
   };
   await putDocument(base);
+  // Keep the original so citations can be checked against the real page.
+  void saveOriginalFile(docId, file);
 
   /** Progress updates are fire-and-forget and stop once cancelled. */
   const progress = (p: Partial<StoredDocument>) => {
@@ -138,11 +157,13 @@ export async function runPipeline(
   };
 
   try {
+    const ocr = { language: (await getSettings().catch(() => undefined))?.ocrLanguage };
     let result = await extractFile(
       file,
       (fraction, label) =>
         progress({ progress: 0.05 + fraction * 0.6, stageLabel: label }),
       signal,
+      ocr,
     );
 
     if (result.needsOcr) {
@@ -152,7 +173,19 @@ export async function runPipeline(
         (fraction, label) =>
           progress({ progress: 0.6 + fraction * 0.35, stageLabel: label }),
         signal,
+        ocr,
       );
+    } else if (result.scannedPages.length > 0) {
+      // A digital PDF with some scanned pages: read just those pages with OCR.
+      await patch({ status: "ocr", stageLabel: "Reading scanned pages", progress: 0.6 });
+      const scanned = await ocrDocumentPdf(
+        file,
+        (fraction, label) =>
+          progress({ progress: 0.6 + fraction * 0.35, stageLabel: label }),
+        signal,
+        { ...ocr, pages: result.scannedPages },
+      );
+      result = mergeOcrPages(result, scanned);
     }
 
     const hasText = result.chunks.some((c) => c.text.trim().length > 0);
@@ -188,6 +221,8 @@ export async function runPipeline(
       progress: 1,
       stageLabel: "Ready",
     });
+    // Now that there is something worth keeping, ask the browser not to evict it.
+    void requestPersistentStorage();
   } catch (err) {
     // Terminal writes deliberately bypass `patch()`: it refuses to write once
     // the signal is aborted, which previously left cancelled documents stuck

@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { StoredDocument } from "@/types";
-import { answerOffline } from "@/lib/offline/answer";
+import { answerOffline, looksLikeFollowUp } from "@/lib/offline/answer";
 import { compareOffline } from "@/lib/offline/compare";
-import { buildDemoDocument } from "@/lib/demo/seed";
+import { buildDemoDocument, DEMO_WRITTEN_FOR_DATE } from "@/lib/demo/seed";
 import { chunk, CORRIGENDUM_TXT, HOSTEL_NOTICE_TXT } from "./fixtures/offlineSamples";
 
 function textDoc(id: string, name: string, text: string): StoredDocument {
@@ -27,7 +27,7 @@ function textDoc(id: string, name: string, text: string): StoredDocument {
 }
 
 describe("answerOffline", () => {
-  const demo = buildDemoDocument();
+  const demo = buildDemoDocument(DEMO_WRITTEN_FOR_DATE);
 
   it("answers deadline questions from the extracted dates, with sources", () => {
     const r = answerOffline("What is the final submission date?", [demo]);
@@ -69,7 +69,7 @@ describe("answerOffline", () => {
 
 describe("compareOffline", () => {
   it("finds a changed deadline and the document that supersedes it", () => {
-    const demo = buildDemoDocument();
+    const demo = buildDemoDocument(DEMO_WRITTEN_FOR_DATE);
     const corrigendum = textDoc("corr", "Corrigendum.txt", CORRIGENDUM_TXT);
     const conflicts = compareOffline([demo, corrigendum]);
     const deadline = conflicts.find((c) => c.kind === "deadline");
@@ -81,7 +81,7 @@ describe("compareOffline", () => {
   });
 
   it("reports nothing for unrelated documents", () => {
-    const demo = buildDemoDocument();
+    const demo = buildDemoDocument(DEMO_WRITTEN_FOR_DATE);
     const hostel = textDoc("h", "hostel.txt", HOSTEL_NOTICE_TXT);
     expect(compareOffline([demo, hostel])).toEqual([]);
   });
@@ -89,8 +89,28 @@ describe("compareOffline", () => {
 
 describe("answerOffline intent routing", () => {
   it("treats 'what do I need to do, and by when?' as a task question", () => {
-    const r = answerOffline("What do I need to do, and by when?", [buildDemoDocument()]);
+    const r = answerOffline("What do I need to do, and by when?", [buildDemoDocument(DEMO_WRITTEN_FOR_DATE)]);
     expect(r.answer).toMatch(/^What you need to do:/);
     expect(r.answer).toMatch(/Complete IA registration/);
+  });
+});
+
+describe("answerOffline follow-up questions", () => {
+  it("recognises follow-ups", () => {
+    expect(looksLikeFollowUp("and the fee for that?")).toBe(true);
+    expect(looksLikeFollowUp("When is it due?")).toBe(true);
+    expect(looksLikeFollowUp("What documents do I need to bring to the examination hall?")).toBe(false);
+    // "it" inside "submit" or "eligibility" is not a pronoun.
+    expect(looksLikeFollowUp("When do I submit the Machine Learning assignment?")).toBe(false);
+    expect(looksLikeFollowUp("Explain the eligibility rules for the internal assessment")).toBe(false);
+  });
+
+  it("borrows the subject of the previous question", () => {
+    const demo = buildDemoDocument(DEMO_WRITTEN_FOR_DATE);
+    const r = answerOffline("and what if it's late?", [demo], {
+      previousQuestion: "When is the Machine Learning assignment due?",
+    });
+    expect(r.grounded).toBe(true);
+    expect(r.answer).toMatch(/₹100 per day/);
   });
 });

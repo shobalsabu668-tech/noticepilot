@@ -1,39 +1,48 @@
-import type { ChatResult, ChatSource, StoredDocument } from "@/types";
-import { retrieveRelevantChunks } from "@/lib/retrieval/lexical";
+import type { ChatResult, ChatSource, TextChunk } from "@/types";
 import { verifyQuote } from "@/lib/extraction/quoteVerify";
 import { generateJsonText, parseJsonLoose } from "./client";
 import { CHAT_SYSTEM_PROMPT, buildChatUserPrompt } from "./prompts";
 import { chatResponseSchema } from "@/lib/validation/schemas";
 
-export interface ChatInput {
-  question: string;
-  documents: StoredDocument[];
+/** A passage of one document, chosen by the browser as relevant to the question. */
+export interface ChatExcerpt {
+  documentId: string;
+  documentName: string;
+  chunkId?: string;
+  page: number | null;
+  section: string | null;
+  text: string;
 }
 
+export interface ChatTurn {
+  role: "user" | "assistant";
+  content: string;
+}
+
+export interface ChatInput {
+  question: string;
+  excerpts: ChatExcerpt[];
+  /** Earlier messages, oldest first, so follow-up questions make sense. */
+  history?: ChatTurn[];
+}
+
+/**
+ * Answer from the given excerpts only. Every quote the model returns is checked
+ * against those excerpts; only verified quotes become sources, and the answer
+ * is marked `grounded` only when at least one quote verified.
+ */
 export async function answerQuestion(input: ChatInput): Promise<ChatResult> {
-  const retrieved = retrieveRelevantChunks(input.question, input.documents, 8);
-
-  if (retrieved.length === 0) {
-    return {
-      answer:
-        "I couldn't find that information in your uploaded document(s). Try uploading the relevant notice first, or rephrase your question.",
-      generalOnly: false,
-      uncertainty: "No relevant excerpts were found.",
-      sources: [],
-      grounded: false,
-    };
-  }
-
-  const excerpts = retrieved.map((r) => ({
-    id: r.chunkId,
-    page: r.page,
-    section: r.section,
-    text: r.text,
+  const excerpts = input.excerpts.map((e, i) => ({
+    id: e.chunkId || `excerpt_${i + 1}`,
+    page: e.page,
+    section: e.section,
+    text: e.text,
   }));
 
   const prompt = buildChatUserPrompt({
     question: input.question,
     excerpts,
+    history: input.history ?? [],
   });
 
   const text = await generateJsonText(prompt, CHAT_SYSTEM_PROMPT, {
@@ -54,51 +63,44 @@ export async function answerQuestion(input: ChatInput): Promise<ChatResult> {
   }
 
   const data = result.data;
-  const sources = mapQuotesToSources(data.quotes, input.documents);
+  const quotes = [...new Set(data.quotes.map((q) => q.trim()).filter(Boolean))];
+  const sources = mapQuotesToSources(quotes, input.excerpts);
+  const unmatchedQuotes = quotes.length - sources.length;
 
   return {
     answer: data.answer,
     generalOnly: data.generalOnly,
     uncertainty: data.uncertainty,
     sources,
-    grounded: sources.length > 0 || data.quotes.length > 0,
+    grounded: sources.length > 0,
+    unmatchedQuotes,
   };
 }
 
-function mapQuotesToSources(
-  quotes: string[],
-  documents: StoredDocument[],
-): ChatSource[] {
-  const seen = new Set<string>();
+function mapQuotesToSources(quotes: string[], excerpts: ChatExcerpt[]): ChatSource[] {
   const sources: ChatSource[] = [];
-
   for (const quote of quotes) {
-    if (!quote || seen.has(quote)) continue;
-    let best: {
-      score: number;
-      doc: StoredDocument;
-      page: number | null;
-      section: string | null;
-    } | null = null;
-
-    for (const doc of documents) {
-      const res = verifyQuote(quote, doc.chunks);
-      if (res.score > (best?.score ?? 0)) {
-        best = { score: res.score, doc, page: res.page, section: res.section };
-      }
-    }
-
-    if (best && best.score >= 0.85) {
-      seen.add(quote);
-      sources.push({
-        documentId: best.doc.id,
-        documentName: best.doc.name,
-        page: best.page,
-        section: best.section,
-        quote,
-      });
-    }
+    let best: { excerpt: ChatExcerpt; score: number } | null = null;
+    excerpts.forEach((excerpt, i) => {
+      const chunk: TextChunk = {
+        id: excerpt.chunkId || `excerpt_${i + 1}`,
+        page: excerpt.page,
+        section: excerpt.section,
+        text: excerpt.text,
+        order: i,
+      };
+      const res = verifyQuote(quote, [chunk]);
+      if (res.verified && res.score > (best?.score ?? 0)) best = { excerpt, score: res.score };
+    });
+    if (!best) continue;
+    const { excerpt } = best as { excerpt: ChatExcerpt; score: number };
+    sources.push({
+      documentId: excerpt.documentId,
+      documentName: excerpt.documentName,
+      page: excerpt.page,
+      section: excerpt.section,
+      quote,
+    });
   }
-
   return sources;
 }

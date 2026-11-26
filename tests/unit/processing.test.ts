@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
+import { mergeOcrPages } from "@/lib/documents/process";
+import { sanitiseLanguage } from "@/lib/documents/extractors";
 import { ProcessingCancelledError, raceAbort } from "@/lib/documents/cancel";
 import { splitLongParagraph } from "@/lib/documents/extractors";
 import { detectDuplicate } from "@/lib/documents/validate";
-import { buildDemoDocument } from "@/lib/demo/seed";
+import { buildDemoDocument, DEMO_WRITTEN_FOR_DATE } from "@/lib/demo/seed";
 
 describe("raceAbort", () => {
   it("resolves normally when not aborted", async () => {
@@ -51,12 +53,51 @@ describe("detectDuplicate", () => {
   const file = { name: "DCA-Internal-Assessment-Announcement.pdf", size: 0 } as File;
 
   it("flags a matching processed document", () => {
-    const doc = { ...buildDemoDocument(), size: 0 };
+    const doc = { ...buildDemoDocument(DEMO_WRITTEN_FOR_DATE), size: 0 };
     expect(detectDuplicate(file, [doc])).not.toBeNull();
   });
 
   it("ignores a cancelled upload that never extracted text", () => {
-    const doc = { ...buildDemoDocument(), size: 0, status: "cancelled" as const, chunks: [] };
+    const doc = { ...buildDemoDocument(DEMO_WRITTEN_FOR_DATE), size: 0, status: "cancelled" as const, chunks: [] };
     expect(detectDuplicate(file, [doc])).toBeNull();
+  });
+});
+
+describe("OCR helpers", () => {
+  it("puts OCR text into the scanned pages only", () => {
+    const base = {
+      chunks: [
+        { id: "p1", page: 1, section: null, text: "Typed cover page with plenty of selectable text.", order: 0 },
+        { id: "p2", page: 2, section: null, text: "", order: 1 },
+        { id: "p3", page: 3, section: null, text: "Typed final page.", order: 2 },
+      ],
+      pageCount: 3,
+      metadata: null,
+      needsOcr: false,
+      scannedPages: [2],
+      warning: null,
+    };
+    const ocr = {
+      chunks: [{ id: "o2", page: 2, section: null, text: " Fee must be paid by 2 December 2026. ", order: 1 }],
+      pageCount: 3,
+      metadata: null,
+      needsOcr: false,
+      scannedPages: [],
+      warning: "OCR warning",
+    };
+    const merged = mergeOcrPages(base, ocr);
+    expect(merged.chunks.map((c) => c.text)).toEqual([
+      "Typed cover page with plenty of selectable text.",
+      "Fee must be paid by 2 December 2026.",
+      "Typed final page.",
+    ]);
+    expect(merged.chunks[1]!.id).toBe("p2");
+    expect(merged.scannedPages).toEqual([]);
+  });
+
+  it("only accepts well-formed OCR language codes", () => {
+    expect(sanitiseLanguage("eng+hin")).toBe("eng+hin");
+    expect(sanitiseLanguage("../../etc")).toBe("eng");
+    expect(sanitiseLanguage(undefined)).toBe("eng");
   });
 });

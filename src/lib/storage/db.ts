@@ -3,6 +3,7 @@ import type {
   Conversation,
   Settings,
   StoredDocument,
+  StoredFile,
   Task,
 } from "@/types";
 
@@ -11,6 +12,8 @@ export class NoticePilotDB extends Dexie {
   tasks!: Table<Task, string>;
   settings!: Table<Settings, string>;
   conversations!: Table<Conversation, string>;
+  /** Original uploaded files, keyed by document id. Kept apart so document lists stay light. */
+  files!: Table<StoredFile, string>;
 
   constructor() {
     super("noticepilot");
@@ -19,6 +22,13 @@ export class NoticePilotDB extends Dexie {
       tasks: "id, status, priority, dueDate, documentId, createdAt, updatedAt",
       settings: "id",
       conversations: "id, updatedAt, createdAt",
+    });
+    this.version(2).stores({
+      documents: "id, name, category, status, createdAt, updatedAt, isDemo",
+      tasks: "id, status, priority, dueDate, documentId, createdAt, updatedAt",
+      settings: "id",
+      conversations: "id, updatedAt, createdAt",
+      files: "id",
     });
   }
 }

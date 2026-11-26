@@ -1,5 +1,6 @@
 import type { Priority, StoredDocument, Task } from "@/types";
 import { datePartsInTimezone, parseIsoParts, type DateParts } from "@/lib/dates";
+import { effectivePriority } from "@/lib/tasks/logic";
 
 /**
  * Turns approved tasks and the exam/event days found in documents into a
@@ -256,7 +257,7 @@ export function buildPlan(
         dueDate: due,
         actionDate: due ? (overdue ? today : maxIso(today, addDays(due, -leadDays))) : null,
         leadDays,
-        priority: t.priority,
+        priority: effectivePriority(t, options.now ?? new Date(), timezone),
         overdue,
         needsConfirmation: t.requiresConfirmation,
         taskId: t.id,

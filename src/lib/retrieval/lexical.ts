@@ -1,5 +1,6 @@
 import type { StoredDocument } from "@/types";
 import { fuzzyNormalise } from "@/lib/utils";
+import { stem } from "@/lib/offline/text";
 
 export interface RetrievedChunk {
   chunkId: string;
@@ -11,10 +12,22 @@ export interface RetrievedChunk {
   score: number;
 }
 
-function tokenize(text: string): string[] {
+const STOPWORDS = new Set([
+  "a", "an", "the", "and", "or", "of", "to", "in", "on", "for", "with", "is", "are", "was", "be",
+  "by", "at", "as", "it", "this", "that", "what", "when", "where", "which", "who", "how", "do",
+  "does", "did", "i", "me", "my", "we", "our", "there", "here", "if", "so", "can", "will",
+]);
+
+/**
+ * Words reduced to a shared stem, so a question and the notice meet even when
+ * worded differently: "exam"/"examination"/"test", "submit"/"submission",
+ * "due"/"deadline"/"last date", "fee"/"fees", "pay"/"payment".
+ */
+export function tokenize(text: string): string[] {
   return fuzzyNormalise(text)
     .split(" ")
-    .filter((t) => t.length >= 2);
+    .filter((t) => t.length >= 2 && !STOPWORDS.has(t))
+    .map(stem);
 }
 
 /**

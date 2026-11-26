@@ -45,6 +45,38 @@ describe("normaliseDateExpression", () => {
     const r = normaliseDateExpression("03/04");
     expect(r.iso).toBeNull();
   });
+
+  it("reads an ambiguous numeric date in the preferred order and flags it", () => {
+    const dm = normaliseDateExpression("03/04/2025");
+    expect(dm.iso).toBe("2025-04-03");
+    expect(dm.needsConfirmation).toBe(true);
+    expect(dm.confidence).toBe("low");
+    const md = normaliseDateExpression("03/04/2025", { dayFirst: false });
+    expect(md.iso).toBe("2025-03-04");
+    expect(md.needsConfirmation).toBe(true);
+  });
+
+  it("does not flag a numeric date that can only be read one way", () => {
+    const r = normaliseDateExpression("28/11/2026", { dayFirst: false });
+    expect(r.iso).toBe("2026-11-28");
+    expect(r.needsConfirmation).toBe(false);
+  });
+
+  it("rejects an ISO string that is not a real day", () => {
+    expect(normaliseDateExpression("2026-02-30").iso).toBeNull();
+  });
+
+  it("does not read words that start like a month as a month", () => {
+    expect(normaliseDateExpression("Results by 10 marks 2026").iso).toBeNull();
+    expect(normaliseDateExpression("decide by 3 decades 2026").iso).toBeNull();
+  });
+
+  it("handles two-digit years and year-first dates", () => {
+    expect(normaliseDateExpression("15.11.26").iso).toBe("2026-11-15");
+    expect(normaliseDateExpression("2026/11/15").iso).toBe("2026-11-15");
+    expect(normaliseDateExpression("28th of Nov. 2026").iso).toBe("2026-11-28");
+    expect(normaliseDateExpression("Sept 3, 2026").iso).toBe("2026-09-03");
+  });
 });
 
 describe("isIsoDate", () => {

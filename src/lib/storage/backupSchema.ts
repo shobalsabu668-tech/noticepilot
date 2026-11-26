@@ -179,21 +179,28 @@ function isValidTimezone(tz: string): boolean {
   }
 }
 
-const settings = z.object({
-  displayName: z.string().max(200),
-  timezone: z.string().refine(isValidTimezone, "unknown timezone"),
-  dateFormat: z.enum(["dd/mm/yyyy", "mm/dd/yyyy", "iso"]),
-  theme: z.enum(["light", "dark", "system"]),
-  notifications: z.object({
-    inApp: z.boolean(),
-    browser: z.boolean(),
-    // Older builds did not clamp this input, so clamp instead of rejecting.
-    reminderLeadHours: z
-      .number()
-      .finite()
-      .transform((h) => Math.min(168, Math.max(1, Math.round(h)))),
-  }),
-});
+const settings = z
+  .object({
+    displayName: z.string().max(200),
+    timezone: z.string().refine(isValidTimezone, "unknown timezone"),
+    dateFormat: z.enum(["dd/mm/yyyy", "mm/dd/yyyy", "iso"]),
+    // Older backups carry an unused "theme" field; it is accepted and dropped below.
+    theme: z.enum(["light", "dark", "system"]).optional(),
+    ocrLanguage: z
+      .string()
+      .regex(/^[a-z_]{3,10}(\+[a-z_]{3,10}){0,3}$/, "unknown OCR language")
+      .optional(),
+    notifications: z.object({
+      inApp: z.boolean(),
+      browser: z.boolean(),
+      // Older builds did not clamp this input, so clamp instead of rejecting.
+      reminderLeadHours: z
+        .number()
+        .finite()
+        .transform((h) => Math.min(168, Math.max(1, Math.round(h)))),
+    }),
+  })
+  .transform(({ theme: _unused, ...rest }) => rest);
 
 const conversation = z.object({
   id,
@@ -218,6 +225,9 @@ const conversation = z.object({
       uncertainty: z.string().nullable().optional(),
       error: z.boolean().optional(),
       pending: z.boolean().optional(),
+      engine: z.enum(["ai", "offline"]).optional(),
+      grounded: z.boolean().optional(),
+      unmatchedQuotes: z.number().int().nonnegative().optional(),
     }),
   ),
   createdAt: timestamp,
@@ -230,7 +240,7 @@ function uniqueIds<T extends { id: string }>(label: string) {
     rows.forEach((row, i) => {
       if (seen.has(row.id)) {
         ctx.addIssue({
-          code: z.ZodIssueCode.custom,
+          code: "custom",
           path: [i, "id"],
           message: `duplicate ${label} id "${row.id}"`,
         });
@@ -268,9 +278,9 @@ export type ParseBackupResult =
   | { ok: true; backup: BackupPayload }
   | { ok: false; error: string };
 
-function formatPath(path: (string | number)[]): string {
+function formatPath(path: PropertyKey[]): string {
   return path
-    .map((p, i) => (typeof p === "number" ? `[${p}]` : i === 0 ? p : `.${p}`))
+    .map((p, i) => (typeof p === "number" ? `[${p}]` : i === 0 ? String(p) : `.${String(p)}`))
     .join("");
 }
 

@@ -38,6 +38,7 @@ import { isProcessingStatus } from "@/constants";
 import { useSettings } from "@/hooks/useStore";
 import { ChecklistTab } from "./checklist-tab";
 import { ChatPanel } from "@/components/assistant/chat-panel";
+import { OriginalViewer } from "@/components/documents/original-viewer";
 import { cn } from "@/lib/utils";
 
 function readInitialTab(): string {
@@ -141,7 +142,7 @@ export function DocumentWorkspace({ doc }: { doc: StoredDocument }) {
             )}
           </div>
         </Card>
-        {doc.chunks.length > 0 && <SourceTab doc={doc} />}
+        {doc.chunks.length > 0 && <SourceTab doc={doc} page={targetPage} />}
       </div>
     );
   }
@@ -163,7 +164,7 @@ export function DocumentWorkspace({ doc }: { doc: StoredDocument }) {
           <DeadlinesTab doc={doc} dateFormat={settings.dateFormat} timezone={settings.timezone} />
         )}
         {tab === "checklist" && <ChecklistTab doc={doc} />}
-        {tab === "source" && <SourceTab doc={doc} />}
+        {tab === "source" && <SourceTab doc={doc} page={targetPage} />}
         {tab === "ask" && <ChatPanel documents={[doc]} />}
       </div>
     </div>
@@ -604,7 +605,44 @@ function DeadlinesTab({
   );
 }
 
-function SourceTab({ doc }: { doc: StoredDocument }) {
+function SourceTab({ doc, page }: { doc: StoredDocument; page: number | null }) {
+  const [view, setView] = useState<"text" | "original">("text");
+  return (
+    <div className="space-y-3">
+      <div className="inline-flex rounded-lg border border-ink-200 bg-white p-0.5 text-sm" role="tablist" aria-label="Source view">
+        {(
+          [
+            ["text", "Extracted text"],
+            ["original", "Original file"],
+          ] as const
+        ).map(([value, label]) => (
+          <button
+            key={value}
+            type="button"
+            role="tab"
+            aria-selected={view === value}
+            onClick={() => setView(value)}
+            className={cn(
+              "rounded-md px-3 py-1.5 font-medium transition-colors",
+              view === value ? "bg-ink-950 text-paper" : "text-ink-600 hover:text-ink-900",
+            )}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      {view === "original" ? (
+        <Card className="p-5">
+          <OriginalViewer doc={doc} page={page} />
+        </Card>
+      ) : (
+        <ExtractedText doc={doc} />
+      )}
+    </div>
+  );
+}
+
+function ExtractedText({ doc }: { doc: StoredDocument }) {
   if (doc.chunks.length === 0) {
     return <p className="px-1 py-6 text-sm text-ink-500">No extracted text is available.</p>;
   }

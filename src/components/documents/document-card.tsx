@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useState } from "react";
 import {
   FileText,
   FileImage,
@@ -18,6 +19,7 @@ import { Card } from "@/components/ui/card";
 import { CategoryBadge, StatusBadge } from "@/components/ui/domain";
 import { Badge } from "@/components/ui/badge";
 import { useUpload } from "./upload-provider";
+import { RemoveDocumentDialog } from "./remove-document-dialog";
 
 function FileGlyph({ name }: { name: string }) {
   const ext = fileExtension(name);
@@ -70,7 +72,8 @@ function formatTs(ts: number): string {
 }
 
 export function DocumentCard({ doc }: { doc: StoredDocument }) {
-  const { retryAnalysis, removeDocument, cancelUpload } = useUpload();
+  const { retryAnalysis, cancelUpload } = useUpload();
+  const [confirmRemove, setConfirmRemove] = useState(false);
   const processing = isProcessingStatus(doc.status);
   const stopped = doc.status === "failed" || doc.status === "cancelled";
   const taskCount = doc.analysis?.tasks.length ?? 0;
@@ -184,7 +187,7 @@ export function DocumentCard({ doc }: { doc: StoredDocument }) {
           </Link>
           <button
             type="button"
-            onClick={() => removeDocument(doc)}
+            onClick={() => setConfirmRemove(true)}
             className="rounded-md p-1.5 text-ink-400 hover:bg-rose-50 hover:text-rose-600"
             title="Remove document"
             aria-label="Remove document"
@@ -193,6 +196,7 @@ export function DocumentCard({ doc }: { doc: StoredDocument }) {
           </button>
         </div>
       </div>
+      <RemoveDocumentDialog doc={doc} open={confirmRemove} onClose={() => setConfirmRemove(false)} />
     </Card>
   );
 }

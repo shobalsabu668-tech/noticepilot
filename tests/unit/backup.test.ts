@@ -1,13 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { parseBackup } from "@/lib/storage/backupSchema";
-import { buildDemoDocument, buildDemoTasks } from "@/lib/demo/seed";
+import { buildDemoDocument, buildDemoTasks, DEMO_WRITTEN_FOR_DATE } from "@/lib/demo/seed";
 import type { Conversation, Settings } from "@/types";
 
 const settings: Settings = {
   displayName: "Asha",
   timezone: "Asia/Kolkata",
   dateFormat: "dd/mm/yyyy",
-  theme: "light",
+  ocrLanguage: "eng",
   notifications: { inApp: true, browser: false, reminderLeadHours: 24 },
 };
 
@@ -52,8 +52,8 @@ function validBackup() {
       app: "noticepilot",
       version: 1,
       exportedAt: "2026-11-25T10:00:00.000Z",
-      documents: [buildDemoDocument()],
-      tasks: buildDemoTasks(),
+      documents: [buildDemoDocument(DEMO_WRITTEN_FOR_DATE)],
+      tasks: buildDemoTasks(DEMO_WRITTEN_FOR_DATE),
       settings,
       conversations: [conversation],
     }),

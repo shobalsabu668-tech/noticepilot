@@ -3,11 +3,11 @@
 import { useEffect, useState } from "react";
 import { DEFAULT_SETTINGS, useTasks } from "@/hooks/useStore";
 import { getSettings } from "@/lib/storage/repositories";
-import { describeDue, findDueReminders, reminderSummary } from "@/lib/tasks/reminders";
+import { describeDue, findDueReminders, keysToRecord, reminderSummary } from "@/lib/tasks/reminders";
 import { useToast } from "@/components/ui/toast";
 
 const STORAGE_KEY = "noticepilot.reminders.delivered";
-const MAX_REMEMBERED = 500;
+const MAX_REMEMBERED = 1500;
 const CHECK_INTERVAL_MS = 60_000;
 
 function loadDelivered(): Set<string> {
@@ -87,7 +87,7 @@ export function ReminderWatcher() {
           );
         }
       }
-      for (const r of due) delivered.add(r.key);
+      for (const r of due) for (const key of keysToRecord(r)) delivered.add(key);
       saveDelivered(delivered);
     })();
     return () => {

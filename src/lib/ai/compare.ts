@@ -5,6 +5,9 @@ import { generateJsonText, parseJsonLoose } from "./client";
 import { COMPARE_SYSTEM_PROMPT, buildCompareUserPrompt } from "./prompts";
 import { z } from "zod";
 
+/** Most document text put into one comparison prompt, shared across the documents. */
+export const MAX_COMPARE_PROMPT_TEXT_CHARS = 100_000;
+
 const compareSchema = z.object({
   conflicts: z
     .array(
@@ -15,27 +18,46 @@ const compareSchema = z.object({
         items: z
           .array(
             z.object({
-              documentName: z.string(),
+              documentRef: z.string().nullable().optional(),
+              documentName: z.string().nullable().optional(),
               claim: z.string(),
               quote: z.string().catch(""),
             }),
           )
           .catch([]),
-        supersededByDocumentName: z.string().nullable().catch(null),
+        supersededByDocumentRef: z.string().nullable().optional().catch(null),
+        supersededByDocumentName: z.string().nullable().optional().catch(null),
         supersededByQuote: z.string().nullable().catch(null),
       }),
     )
     .catch([]),
 });
 
+/** The text of a document, trimmed to `budget` characters on a paragraph boundary. */
+function documentText(doc: StoredDocument, budget: number): string {
+  const full = [...doc.chunks]
+    .sort((a, b) => a.order - b.order)
+    .map((c) => (c.page !== null ? `[Page ${c.page}]\n${c.text}` : c.text))
+    .join("\n\n");
+  if (full.length <= budget) return full;
+  const cut = full.lastIndexOf("\n", budget);
+  return `${full.slice(0, cut > budget * 0.7 ? cut : budget)}\n[… text shortened …]`;
+}
+
 export async function compareDocuments(
   documents: StoredDocument[],
 ): Promise<DocumentConflict[]> {
-  if (documents.length < 2) return [];
+  const analysed = documents.filter((d) => d.analysis);
+  if (analysed.length < 2) return [];
 
-  const summaries = documents
-    .filter((d) => d.analysis)
-    .map((d) => ({
+  // Documents are referred to as D1, D2… so two files with the same name
+  // can't be confused, and the model sees each document's actual text, not
+  // just a summary, so changed instructions can be found and quoted.
+  const refs = new Map(analysed.map((d, i) => [`D${i + 1}`, d]));
+  const perDocument = Math.floor(MAX_COMPARE_PROMPT_TEXT_CHARS / analysed.length);
+  const prompt = buildCompareUserPrompt(
+    [...refs.entries()].map(([ref, d]) => ({
+      ref,
       name: d.name,
       summary: d.analysis!.document.summary,
       dates: d.analysis!.dates.map((x) => ({
@@ -44,11 +66,10 @@ export async function compareDocuments(
         normalised: x.normalisedDate,
       })),
       fees: d.analysis!.fees.map((f) => ({ label: f.label, amount: f.amount })),
-    }));
+      text: documentText(d, perDocument),
+    })),
+  );
 
-  if (summaries.length < 2) return [];
-
-  const prompt = buildCompareUserPrompt(summaries);
   const text = await generateJsonText(prompt, COMPARE_SYSTEM_PROMPT, {
     temperature: 0.15,
     maxOutputTokens: 4096,
@@ -56,35 +77,42 @@ export async function compareDocuments(
 
   const parsed = compareSchema.parse(parseJsonLoose(text));
 
-  const byName = new Map(documents.map((d) => [d.name, d]));
+  const byName = new Map<string, StoredDocument | null>();
+  for (const d of analysed) byName.set(d.name, byName.has(d.name) ? null : d); // null = ambiguous name
+  const resolve = (ref?: string | null, name?: string | null): StoredDocument | null => {
+    const r = ref?.trim().toUpperCase();
+    if (r && refs.has(r)) return refs.get(r)!;
+    if (name) return byName.get(name) ?? null;
+    return null;
+  };
 
-  return parsed.conflicts.map((c) => ({
-    id: uid("conflict"),
-    kind: c.kind,
-    title: c.title,
-    description: c.description,
-    items: c.items
-      .map((item) => {
-        const doc = byName.get(item.documentName);
-        const source = doc
-          ? verifyQuote(item.quote, doc.chunks)
-          : null;
-        return {
-          documentId: doc?.id ?? "",
-          documentName: item.documentName,
-          claim: item.claim,
-          source: {
-            page: source?.page ?? null,
-            section: source?.section ?? null,
-            quote: item.quote,
-            verified: (source?.score ?? 0) >= 0.85,
-          },
-        };
-      })
-      .filter((item) => item.documentId),
-    supersededByDocumentId: c.supersededByDocumentName
-      ? (byName.get(c.supersededByDocumentName)?.id ?? null)
-      : null,
-    supersededByQuote: c.supersededByQuote,
-  }));
+  return parsed.conflicts
+    .map((c) => ({
+      id: uid("conflict"),
+      kind: c.kind,
+      title: c.title,
+      description: c.description,
+      items: c.items
+        .map((item) => {
+          const doc = resolve(item.documentRef, item.documentName);
+          if (!doc) return null;
+          const check = verifyQuote(item.quote, doc.chunks);
+          return {
+            documentId: doc.id,
+            documentName: doc.name,
+            claim: item.claim,
+            source: {
+              page: check.page,
+              section: check.section,
+              quote: item.quote,
+              verified: check.verified,
+            },
+          };
+        })
+        .filter((item): item is NonNullable<typeof item> => item !== null),
+      supersededByDocumentId: resolve(c.supersededByDocumentRef, c.supersededByDocumentName)?.id ?? null,
+      supersededByQuote: c.supersededByQuote,
+    }))
+    // A conflict needs claims from at least two documents to be a conflict.
+    .filter((c) => new Set(c.items.map((i) => i.documentId)).size >= 2 || c.supersededByDocumentId);
 }

@@ -10,7 +10,8 @@ import {
   TriangleAlert,
 } from "lucide-react";
 import type { Priority, StoredDocument, SuggestedTask, Task } from "@/types";
-import { useTasks } from "@/hooks/useStore";
+import { useSettings, useTasks } from "@/hooks/useStore";
+import { effectivePriority } from "@/lib/tasks/logic";
 import {
   deleteTask,
   getDocument,
@@ -19,6 +20,7 @@ import {
   updateTask,
 } from "@/lib/storage/repositories";
 import { uid } from "@/lib/utils";
+import { hasTaskFor } from "@/lib/tasks/suggestions";
 import { celebrate } from "@/lib/fx/celebrate";
 import { PRIORITIES } from "@/constants";
 import { Button } from "@/components/ui/button";
@@ -31,6 +33,7 @@ import { cn } from "@/lib/utils";
 
 export function ChecklistTab({ doc }: { doc: StoredDocument }) {
   const tasks = useTasks();
+  const { settings } = useSettings();
   const { toast } = useToast();
   const [editing, setEditing] = useState<Task | null>(null);
   const [approving, setApproving] = useState<string | null>(null);
@@ -61,11 +64,14 @@ export function ChecklistTab({ doc }: { doc: StoredDocument }) {
     requiresConfirmation: suggestion.requiresConfirmation,
   });
 
+  const documentTasks = useMemo(() => tasks.filter((t) => t.documentId === doc.id), [tasks, doc.id]);
+
   const approve = async (suggestion: SuggestedTask) => {
     setApproving(suggestion.id);
     try {
-      const existing = linkedBySuggestion.get(suggestion.id);
-      if (!existing) {
+      if (hasTaskFor(suggestion, documentTasks)) {
+        toast("This task is already on your dashboard.", "info");
+      } else {
         await putTask(toTask(suggestion));
         toast("Task added to your dashboard.", "success");
       }
@@ -75,12 +81,22 @@ export function ChecklistTab({ doc }: { doc: StoredDocument }) {
   };
 
   const pending = suggestions.filter((s) => !linkedBySuggestion.has(s.id));
+  // Items flagged "needs confirmation" are never approved in bulk: each one
+  // has to be checked against its source and approved on its own.
+  const bulkApprovable = pending.filter((s) => !s.requiresConfirmation && !hasTaskFor(s, documentTasks));
+  const flaggedPending = pending.length - pending.filter((s) => !s.requiresConfirmation).length;
 
   const approveAll = async () => {
     setApproving("__all__");
     try {
-      for (const s of pending) await putTask(toTask(s));
-      toast(`Added ${pending.length} task${pending.length === 1 ? "" : "s"} to your dashboard.`, "success");
+      for (const s of bulkApprovable) await putTask(toTask(s));
+      const added = `Added ${bulkApprovable.length} task${bulkApprovable.length === 1 ? "" : "s"} to your dashboard.`;
+      toast(
+        flaggedPending > 0
+          ? `${added} ${flaggedPending} flagged item${flaggedPending === 1 ? " needs" : "s need"} checking before you approve ${flaggedPending === 1 ? "it" : "them"}.`
+          : added,
+        "success",
+      );
     } finally {
       setApproving(null);
     }
@@ -125,9 +141,17 @@ export function ChecklistTab({ doc }: { doc: StoredDocument }) {
         <p className="text-sm text-ink-500">
           Review the suggested tasks. Approve an item to add it to your dashboard and reminders.
         </p>
-        {pending.length > 1 && (
-          <Button size="sm" variant="outline" onClick={approveAll} loading={approving === "__all__"} className="shrink-0">
-            <Plus className="h-3.5 w-3.5" /> Approve all ({pending.length})
+        {bulkApprovable.length > 1 && (
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={approveAll}
+            loading={approving === "__all__"}
+            className="shrink-0"
+            title={flaggedPending > 0 ? "Items that need confirmation are left for you to check one by one." : undefined}
+          >
+            <Plus className="h-3.5 w-3.5" />
+            {flaggedPending > 0 ? `Approve ${bulkApprovable.length} confirmed` : `Approve all (${bulkApprovable.length})`}
           </Button>
         )}
       </div>
@@ -165,7 +189,7 @@ export function ChecklistTab({ doc }: { doc: StoredDocument }) {
                   <p className="mt-0.5 text-sm text-ink-500">{s.description}</p>
                 )}
                 <div className="mt-2 flex flex-wrap items-center gap-2">
-                  <PriorityBadge priority={linked?.priority ?? s.priority} />
+                  <PriorityBadge priority={linked ? effectivePriority(linked, new Date(), settings.timezone) : s.priority} />
                   {s.requiresConfirmation && (
                     <span className="inline-flex items-center gap-1 text-xs font-medium text-amber-600">
                       <TriangleAlert className="h-3.5 w-3.5" /> needs confirmation

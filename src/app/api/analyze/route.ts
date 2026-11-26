@@ -6,6 +6,7 @@ import {
   guardAiRequest,
   invalidRequest,
   logAiEvent,
+  reserveExtraProviderCall,
   reserveProviderCall,
 } from "@/lib/api/aiGuard";
 import {
@@ -29,7 +30,7 @@ export async function POST(req: Request) {
     );
   }
 
-  const { chunks, format, metadata } = parsed.data;
+  const { chunks, format, metadata, dayFirst } = parsed.data;
   const totalChars = totalChunkChars(chunks);
   if (totalChars === 0) {
     return invalidRequest("analyze", "The document has no readable text to analyse.");
@@ -47,6 +48,8 @@ export async function POST(req: Request) {
       chunks: toTextChunks(chunks),
       format,
       metadata: metadata ?? null,
+      dayFirst: dayFirst ?? true,
+      allowRetry: () => reserveExtraProviderCall("analyze"),
     });
     logAiEvent("analyze", "ok", 200, { ms: Date.now() - started, chars: totalChars });
     return NextResponse.json({ result });

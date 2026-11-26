@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 import {
   findDueReminders,
   hoursUntilDueDay,
+  keysToRecord,
   reminderKey,
+  reminderStage,
   reminderSummary,
 } from "@/lib/tasks/reminders";
 import type { Task } from "@/types";
@@ -50,19 +52,20 @@ describe("findDueReminders", () => {
     task({ id: "nodate" }),
   ];
 
-  it("returns open tasks inside the lead window, soonest first", () => {
+  it("returns open tasks that are overdue, due today or inside the lead window", () => {
     const r = findDueReminders(tasks, base);
-    expect(r.map((x) => x.task.id)).toEqual(["today", "tomorrow"]);
-    expect(r.map((x) => x.daysUntil)).toEqual([0, 1]);
+    expect(r.map((x) => x.task.id)).toEqual(["past", "today", "tomorrow"]);
+    expect(r.map((x) => x.daysUntil)).toEqual([-1, 0, 1]);
+    expect(r.map((x) => x.stage)).toEqual(["overdue", "day", "lead"]);
   });
 
   it("respects a longer lead time", () => {
     const r = findDueReminders(tasks, { ...base, leadHours: 168 });
-    expect(r.map((x) => x.task.id)).toEqual(["today", "tomorrow", "later"]);
+    expect(r.map((x) => x.task.id)).toEqual(["past", "today", "tomorrow", "later"]);
   });
 
   it("skips reminders already delivered", () => {
-    const delivered = new Set([reminderKey(tasks[0]!)]);
+    const delivered = new Set([reminderKey(tasks[0]!, "day"), reminderKey(tasks[3]!, "overdue")]);
     const r = findDueReminders(tasks, { ...base, delivered });
     expect(r.map((x) => x.task.id)).toEqual(["tomorrow"]);
   });
@@ -84,5 +87,39 @@ describe("reminderSummary", () => {
     expect(reminderSummary(r, "dd/mm/yyyy")).toBe(
       'Reminder: "Pay fee" is due today, and 1 more task is due soon.',
     );
+  });
+});
+
+describe("reminder stages", () => {
+  it("moves from lead time to the day to overdue", () => {
+    expect(reminderStage(30, 24)).toBeNull();
+    expect(reminderStage(6, 24)).toBe("lead");
+    expect(reminderStage(-3, 24)).toBe("day");
+    expect(reminderStage(-30, 24)).toBe("overdue");
+    expect(reminderStage(-24 * 20, 24)).toBeNull();
+  });
+
+  it("reminds on the day even after the lead reminder was shown", () => {
+    const t = task({ id: "x", dueDate: "2026-11-24" });
+    const delivered = new Set([reminderKey(t, "lead")]);
+    const r = findDueReminders([t], { ...base, delivered });
+    expect(r.map((x) => x.stage)).toEqual(["day"]);
+  });
+
+  it("records skipped earlier stages so they don't appear later", () => {
+    const t = task({ id: "x", dueDate: "2026-11-23" });
+    const [r] = findDueReminders([t], base);
+    expect(keysToRecord(r!)).toEqual([reminderKey(t, "lead"), reminderKey(t, "day"), reminderKey(t, "overdue")]);
+  });
+
+  it("treats a reminder delivered by the previous version as the lead reminder", () => {
+    const t = task({ id: "x", dueDate: "2026-11-25" });
+    const delivered = new Set(["x:2026-11-25"]);
+    expect(findDueReminders([t], { ...base, delivered })).toEqual([]);
+  });
+
+  it("describes overdue tasks", () => {
+    const r = findDueReminders([task({ id: "a", title: "Pay fee", dueDate: "2026-11-23" })], base);
+    expect(reminderSummary(r, "dd/mm/yyyy")).toBe('Reminder: "Pay fee" is overdue (it was due yesterday).');
   });
 });

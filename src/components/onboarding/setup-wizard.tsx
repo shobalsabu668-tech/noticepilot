@@ -20,6 +20,7 @@ import type { Settings, StoredDocument } from "@/types";
 import { DEFAULT_SETTINGS, useDocuments, useSettings, useTasks } from "@/hooks/useStore";
 import { getSettings, putTask, saveSettings, updateTask } from "@/lib/storage/repositories";
 import { seedDemoData } from "@/lib/demo/seedAction";
+import { hasTaskFor } from "@/lib/tasks/suggestions";
 import { DEMO_DOCUMENT_ID } from "@/lib/demo/seed";
 import { buildPlan, formatPlanDay } from "@/lib/plan/buildPlan";
 import { buildIcsCalendar, downloadIcsFile } from "@/lib/export/ics";
@@ -539,14 +540,21 @@ function ReviewStep({ docIds, onBack, onNext }: { docIds: string[]; onBack: () =
   const linked = useMemo(() => new Set(tasks.map((t) => t.suggestionId).filter((x): x is string => Boolean(x))), [tasks]);
   const suggestions = useMemo(() => docs.flatMap((doc) => doc.analysis!.tasks.map((s) => ({ s, doc }))), [docs]);
 
-  // Pre-select everything except instructions aimed at a subgroup ("if it applies to you").
+  // Pre-select everything except instructions aimed at a subgroup ("if it applies to you")
+  // and items flagged for confirmation: those wait until the user has checked them.
   useEffect(() => {
     if (selected !== null || docs.length === 0) return;
-    setSelected(new Set(suggestions.filter(({ s }) => !s.title.endsWith(CONDITIONAL)).map(({ s }) => s.id)));
+    setSelected(
+      new Set(
+        suggestions.filter(({ s }) => !s.title.endsWith(CONDITIONAL) && !s.requiresConfirmation).map(({ s }) => s.id),
+      ),
+    );
   }, [docs.length, selected, suggestions]);
 
   const chosen = selected ?? new Set<string>();
-  const toAdd = suggestions.filter(({ s }) => chosen.has(s.id) && !linked.has(s.id));
+  const toAdd = suggestions.filter(
+    ({ s, doc }) => chosen.has(s.id) && !linked.has(s.id) && !hasTaskFor(s, tasks.filter((t) => t.documentId === doc.id)),
+  );
   const totals = docs.reduce(
     (n, d) => ({ dates: n.dates + d.analysis!.dates.length, fees: n.fees + d.analysis!.fees.length }),
     { dates: 0, fees: 0 },
@@ -746,7 +754,11 @@ function PlanStep({
       toast("There are no dated tasks to add to a calendar yet.", "info");
       return;
     }
-    downloadIcsFile(buildIcsCalendar(list, { documentNames: new Map(documents.map((d) => [d.id, d.name])) }), "noticepilot-plan");
+    downloadIcsFile(buildIcsCalendar(list, {
+        documentNames: new Map(documents.map((d) => [d.id, d.name])),
+        leadHours: settings.notifications.reminderLeadHours,
+        title: "NoticePilot plan",
+      }), "noticepilot-plan");
     toast(`Calendar file with ${list.length} deadline${list.length === 1 ? "" : "s"} downloaded.`, "success");
   };
 

@@ -1,4 +1,4 @@
-import type { ExtractionResult } from "./extractors";
+import type { ExtractionResult, OcrOptions } from "./extractors";
 import {
   extractDocx,
   extractPdf,
@@ -19,6 +19,7 @@ export async function extractFile(
   file: File,
   onProgress?: ProgressFn,
   signal?: AbortSignal,
+  ocr: OcrOptions = {},
 ): Promise<ExtractionResult> {
   const ext = fileExtension(file.name);
   switch (ext) {
@@ -32,17 +33,32 @@ export async function extractFile(
     case "jpg":
     case "jpeg":
     case "webp":
-      return ocrImage(file, onProgress, signal);
+      return ocrImage(file, onProgress, signal, ocr);
     default:
       throw new Error(`Unsupported file type ".${ext}".`);
   }
 }
 
-/** Run OCR over a scanned PDF, page by page. */
+/** Run OCR over a scanned PDF page by page, or over just `opts.pages`. */
 export async function ocrDocumentPdf(
   file: File,
   onProgress?: ProgressFn,
   signal?: AbortSignal,
+  opts: OcrOptions & { pages?: number[] } = {},
 ): Promise<ExtractionResult> {
-  return ocrPdf(file, onProgress, signal);
+  return ocrPdf(file, onProgress, signal, opts);
+}
+
+/** Put OCR text into the matching pages of a digital PDF's extraction. */
+export function mergeOcrPages(base: ExtractionResult, ocr: ExtractionResult): ExtractionResult {
+  const byPage = new Map(ocr.chunks.map((c) => [c.page, c]));
+  return {
+    ...base,
+    chunks: base.chunks.map((c) => {
+      const scanned = c.page !== null ? byPage.get(c.page) : undefined;
+      return scanned && scanned.text.trim() ? { ...c, text: scanned.text.trim() } : c;
+    }),
+    scannedPages: [],
+    warning: ocr.warning,
+  };
 }

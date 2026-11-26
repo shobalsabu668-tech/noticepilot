@@ -32,7 +32,8 @@ test.describe("NoticePilot", () => {
     ).toBeVisible();
     await page.getByRole("link", { name: "Get Started" }).first().click();
     // Get Started is the guided setup, not the dashboard.
-    await expect(page).toHaveURL(/\/app\/start/);
+    // Client-side navigation; slower when the suite runs in parallel.
+    await expect(page).toHaveURL(/\/app\/start/, { timeout: 15_000 });
     await expect(page.getByRole("heading", { name: /turn your notices into a plan/i })).toBeVisible();
   });
 

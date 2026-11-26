@@ -2,3 +2,8 @@ allowBuilds:
   esbuild: true
   sharp: true
   tesseract.js: true
+
+# Next.js pins an older postcss with known advisories (GHSA-qx2v-qp2m-jg93 and
+# the sourceMappingURL file-read issues); force a patched release.
+overrides:
+  postcss: ">=8.5.33"

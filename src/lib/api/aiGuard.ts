@@ -8,8 +8,12 @@ import { NextResponse } from "next/server";
  *  2. JSON-only bodies, so a cross-site "simple" form/text POST cannot reach the handler.
  *  3. Per-IP sliding-window (per minute) and fixed-window (per UTC day) request limits.
  *  4. A hard byte limit on the request body, enforced while streaming.
- *  5. A global daily cap on provider calls (`AI_GLOBAL_DAILY_LIMIT`), checked
- *     after validation so invalid requests never consume it.
+ *  5. Global caps on provider calls per UTC day (`AI_GLOBAL_DAILY_LIMIT`) and
+ *     per minute (`AI_GLOBAL_PER_MINUTE_LIMIT`), checked after validation so
+ *     invalid requests never consume them. Retries count as calls.
+ *
+ * Clients are identified by an address the caller cannot forge (see
+ * `clientKey`), and arrays in the JSON body are capped while parsing.
  *
  * Every decision is logged as one structured line (no request content, no IPs).
  *
@@ -29,12 +33,17 @@ export interface AiRoutePolicy {
 export const AI_ROUTE_POLICIES: Record<AiRoute, AiRoutePolicy> = {
   // Analysis is the most expensive call (large prompt, possible repair retry).
   analyze: { maxBodyBytes: 1_000_000, perMinute: 6, perDay: 60 },
-  chat: { maxBodyBytes: 4_000_000, perMinute: 20, perDay: 300 },
+  // Chat carries only the retrieved excerpts and a few earlier messages.
+  chat: { maxBodyBytes: 400_000, perMinute: 20, perDay: 300 },
   compare: { maxBodyBytes: 4_000_000, perMinute: 4, perDay: 40 },
 };
 
 const DEFAULT_GLOBAL_DAILY_LIMIT = 500;
+/** Burst cap across all clients, so the daily budget can't be drained in a few minutes. */
+const DEFAULT_GLOBAL_PER_MINUTE_LIMIT = 30;
 const MAX_TRACKED_CLIENTS = 10_000;
+/** Longest array accepted anywhere in a request body (60 chunks, 20 documents…). */
+export const MAX_JSON_ARRAY_LENGTH = 200;
 
 interface ClientWindow {
   minute: number[];
@@ -44,6 +53,7 @@ interface ClientWindow {
 
 const clients = new Map<string, ClientWindow>();
 let globalWindow = { day: "", count: 0 };
+let globalMinute: number[] = [];
 
 function utcDay(now: number): string {
   return new Date(now).toISOString().slice(0, 10);
@@ -55,15 +65,26 @@ function secondsUntilNextUtcDay(now: number): number {
   return Math.max(1, Math.ceil((next - now) / 1000));
 }
 
+function envLimit(name: string, fallback: number): number {
+  const value = process.env[name];
+  if (value === undefined || value.trim() === "") return fallback;
+  const raw = Number(value);
+  return Number.isFinite(raw) && raw >= 0 ? Math.floor(raw) : fallback;
+}
+
 function globalDailyLimit(): number {
-  const raw = Number(process.env.AI_GLOBAL_DAILY_LIMIT);
-  return Number.isFinite(raw) && raw >= 0 ? Math.floor(raw) : DEFAULT_GLOBAL_DAILY_LIMIT;
+  return envLimit("AI_GLOBAL_DAILY_LIMIT", DEFAULT_GLOBAL_DAILY_LIMIT);
+}
+
+function globalPerMinuteLimit(): number {
+  return envLimit("AI_GLOBAL_PER_MINUTE_LIMIT", DEFAULT_GLOBAL_PER_MINUTE_LIMIT);
 }
 
 /** Only for tests. */
 export function resetAiGuardState(): void {
   clients.clear();
   globalWindow = { day: "", count: 0 };
+  globalMinute = [];
 }
 
 function pruneClients(now: number): void {
@@ -117,11 +138,42 @@ export function consume(key: string, policy: AiRoutePolicy, now = Date.now()): L
   return { ok: true };
 }
 
-/** Client identity for rate limiting. Behind Vercel/most proxies the first X-Forwarded-For hop is the client. */
-export function clientKey(req: Request): string {
-  const forwarded = req.headers.get("x-forwarded-for");
-  const first = forwarded?.split(",")[0]?.trim();
-  return first || req.headers.get("x-real-ip")?.trim() || "unknown";
+function firstHeaderValue(req: Request, name: string): string | null {
+  return req.headers.get(name)?.split(",")[0]?.trim() || null;
+}
+
+/**
+ * Client identity for rate limiting, taken only from values the caller cannot
+ * forge:
+ *
+ *  - On Vercel, `x-real-ip` (set by the platform, which also overwrites any
+ *    `X-Forwarded-For` sent by the client).
+ *  - Behind Cloudflare, `cf-connecting-ip`, when `AI_TRUST_CF_CONNECTING_IP=1`.
+ *  - Otherwise, behind ordinary reverse proxies, the entry that your own
+ *    proxies appended to `X-Forwarded-For`. Each proxy appends the address it
+ *    saw, so everything left of the last `AI_TRUSTED_PROXY_HOPS` entries
+ *    (default 1) is whatever the client chose to send and is ignored. Reading
+ *    the first entry, as before, let a caller pick a new identity per request.
+ */
+export function clientKey(
+  req: Request,
+  env: Record<string, string | undefined> = process.env,
+): string {
+  if (env.VERCEL) {
+    const ip = firstHeaderValue(req, "x-real-ip") ?? firstHeaderValue(req, "x-vercel-forwarded-for");
+    if (ip) return ip;
+  }
+  if (env.AI_TRUST_CF_CONNECTING_IP === "1") {
+    const ip = firstHeaderValue(req, "cf-connecting-ip");
+    if (ip) return ip;
+  }
+  const hops = Math.max(1, Math.floor(Number(env.AI_TRUSTED_PROXY_HOPS ?? "1")) || 1);
+  const chain = (req.headers.get("x-forwarded-for") ?? "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (chain.length > 0) return chain[Math.max(0, chain.length - hops)]!;
+  return firstHeaderValue(req, "x-real-ip") ?? "unknown";
 }
 
 function isCrossOrigin(req: Request): boolean {
@@ -244,12 +296,24 @@ export async function guardAiRequest(req: Request, route: AiRoute): Promise<Guar
     return { ok: false, response: reject(route, "rejected_invalid", 400, "The request body could not be read.") };
   }
 
+  let body: unknown;
   try {
-    return { ok: true, body: JSON.parse(text) as unknown };
-  } catch {
+    // Reject oversized arrays while parsing, before schema validation runs:
+    // validating a huge array element by element is a memory sink.
+    body = JSON.parse(text, (_key, value: unknown) => {
+      if (Array.isArray(value) && value.length > MAX_JSON_ARRAY_LENGTH) throw new ArrayTooLongError();
+      return value;
+    });
+  } catch (err) {
+    if (err instanceof ArrayTooLongError) {
+      return { ok: false, response: reject(route, "rejected_invalid", 413, "The request contains too many items.") };
+    }
     return { ok: false, response: reject(route, "rejected_invalid", 400, "The request body is not valid JSON.") };
   }
+  return { ok: true, body };
 }
+
+class ArrayTooLongError extends Error {}
 
 /**
  * Reserve one provider call against the global daily cap. Call after the
@@ -269,8 +333,30 @@ export function reserveProviderCall(route: AiRoute, now = Date.now()): NextRespo
       { "Retry-After": String(retry) },
     );
   }
+  globalMinute = globalMinute.filter((t) => now - t < 60_000);
+  if (globalMinute.length >= globalPerMinuteLimit()) {
+    const oldest = globalMinute[0] ?? now;
+    const retry = Math.max(1, Math.ceil((60_000 - (now - oldest)) / 1000));
+    return reject(
+      route,
+      "rejected_global_cap",
+      503,
+      `The AI service is busy. Try again in ${retry} seconds.`,
+      { "Retry-After": String(retry) },
+    );
+  }
   globalWindow.count += 1;
+  globalMinute.push(now);
   return null;
+}
+
+/**
+ * Reserve an extra provider call during a request that is already running
+ * (e.g. the analysis repair retry), so every call to the paid provider counts
+ * against the global caps. Returns false when the caps are exhausted.
+ */
+export function reserveExtraProviderCall(route: AiRoute, now = Date.now()): boolean {
+  return reserveProviderCall(route, now) === null;
 }
 
 /** Respond with a validation error and log it. */

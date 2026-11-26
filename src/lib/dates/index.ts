@@ -122,128 +122,163 @@ export const DEADLINE_BUCKET_LABELS: Record<DeadlineBucket, string> = {
   none: "No confirmed deadline",
 };
 
-/**
- * Normalise a wide range of human date expressions to YYYY-MM-DD.
- * Returns null when ambiguous or impossible. Purely deterministic and safe:
- * it never guesses a year that was not present or recoverable from context.
- */
-export function normaliseDateExpression(
-  raw: string,
-  opts: { referenceYear?: number } = {},
-): {
+export interface NormalisedDate {
   iso: string | null;
   confidence: Confidence;
   reason: string | null;
-} {
-  const text = raw.trim();
-  if (!text) return { iso: null, confidence: "low", reason: "Empty date expression." };
+  /**
+   * True when a date was derived but should still be confirmed, e.g. a numeric
+   * date such as 03/04/2026 read in the user's preferred day/month order.
+   */
+  needsConfirmation: boolean;
+}
 
-  // Already ISO.
+const MONTH_INDEX: Record<string, number> = {
+  jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12,
+};
+/** A whole month word: "Nov", "Nov.", "November", "Sept" — never "marks" or "decide". */
+const MONTH_WORD =
+  "(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)(?![a-z])\\.?";
+const DAY = "(\\d{1,2})(?:st|nd|rd|th)?(?!\\d)";
+const DMY_RE = new RegExp(`\\b${DAY}\\s+(?:of\\s+)?${MONTH_WORD},?\\s+(\\d{4})(?!\\d)`, "i");
+const MDY_RE = new RegExp(`\\b${MONTH_WORD}\\s+${DAY},?\\s+(\\d{4})(?!\\d)`, "i");
+const DM_RE = new RegExp(`\\b${DAY}\\s+(?:of\\s+)?${MONTH_WORD}`, "i");
+const MD_RE = new RegExp(`\\b${MONTH_WORD}\\s+${DAY}`, "i");
+const NUMERIC_RE = /\b(\d{1,2})[/.-](\d{1,2})[/.-](\d{4}|\d{2})(?![\d/.-]*\d)/;
+const YMD_RE = /\b(\d{4})[/.-](\d{1,2})[/.-](\d{1,2})(?!\d)/;
+
+function monthIndex(word: string): number | null {
+  return MONTH_INDEX[word.slice(0, 3).toLowerCase()] ?? null;
+}
+
+function calendarIso(year: number, month: number, day: number): string | null {
+  const iso = `${String(year).padStart(4, "0")}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+  return isIsoDate(iso) ? iso : null;
+}
+
+const NOT_A_DAY: NormalisedDate = {
+  iso: null,
+  confidence: "low",
+  reason: "Resulting date is not a real calendar day.",
+  needsConfirmation: true,
+};
+
+/**
+ * Normalise a human date expression to YYYY-MM-DD. Returns `iso: null` when
+ * the expression is ambiguous or impossible. Purely deterministic: it never
+ * guesses a year that is not written.
+ *
+ * Numeric dates such as 03/04/2026 are read in the user's preferred order
+ * (`dayFirst`, default true) and flagged `needsConfirmation` when both orders
+ * would give a real date.
+ */
+export function normaliseDateExpression(
+  raw: string,
+  opts: { dayFirst?: boolean } = {},
+): NormalisedDate {
+  const text = raw.trim();
+  if (!text) {
+    return { iso: null, confidence: "low", reason: "Empty date expression.", needsConfirmation: true };
+  }
+  const dayFirst = opts.dayFirst ?? true;
+
+  // Already ISO: still has to be a real calendar day.
   const isoMatch = ISO_DATE_RE.exec(text);
   if (isoMatch) {
-    return { iso: text, confidence: "high", reason: null };
+    return isIsoDate(text)
+      ? { iso: text, confidence: "high", reason: null, needsConfirmation: false }
+      : NOT_A_DAY;
   }
 
-  const year = opts.referenceYear ?? new Date().getFullYear();
-  const MONTHS: Record<string, number> = {
-    january: 1, jan: 1,
-    february: 2, feb: 2,
-    march: 3, mar: 3,
-    april: 4, apr: 4,
-    may: 5,
-    june: 6, jun: 6,
-    july: 7, jul: 7,
-    august: 8, aug: 8,
-    september: 9, sep: 9, sept: 9,
-    october: 10, oct: 10,
-    november: 11, nov: 11,
-    december: 12, dec: 12,
-  };
+  // "28 November 2026", "28th of Nov. 2026", "November 28, 2026"
+  const dmy = DMY_RE.exec(text);
+  const mdy = MDY_RE.exec(text);
+  const named = dmy && (!mdy || dmy.index <= mdy.index)
+    ? { day: Number(dmy[1]), month: monthIndex(dmy[2]!), year: Number(dmy[3]) }
+    : mdy
+      ? { day: Number(mdy[2]), month: monthIndex(mdy[1]!), year: Number(mdy[3]) }
+      : null;
+  if (named) {
+    if (!named.month) return NOT_A_DAY;
+    const iso = calendarIso(named.year, named.month, named.day);
+    return iso ? { iso, confidence: "high", reason: null, needsConfirmation: false } : NOT_A_DAY;
+  }
 
-  // "15 November 2026", "November 15, 2026", "15th Nov 2026", "15/11/2026", "15-11-2026"
-  const withYear =
-    /(\d{1,2})(?:st|nd|rd|th)?\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\s*,?\s*(\d{4})/i.exec(
-      text,
-    ) ||
-    /(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\s+(\d{1,2})(?:st|nd|rd|th)?\s*,?\s*(\d{4})/i.exec(
-      text,
-    ) ||
-    /(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{4})/.exec(text);
+  // "2026/11/28", "2026.11.28"
+  const ymd = YMD_RE.exec(text);
+  if (ymd) {
+    const iso = calendarIso(Number(ymd[1]), Number(ymd[2]), Number(ymd[3]));
+    return iso ? { iso, confidence: "high", reason: null, needsConfirmation: false } : NOT_A_DAY;
+  }
 
-  if (withYear) {
-    const g1 = withYear[1] ?? "";
-    const g2 = withYear[2] ?? "";
-    const yr = Number(withYear[3]);
+  // "28/11/2026", "28-11-26", "11/28/2026"
+  const numeric = NUMERIC_RE.exec(text);
+  if (numeric) {
+    const a = Number(numeric[1]);
+    const b = Number(numeric[2]);
+    let year = Number(numeric[3]);
+    if (numeric[3]!.length === 2) year += 2000;
     let day: number;
     let month: number;
-
-    if (/[a-z]/i.test(g1)) {
-      // Month name first: "November 28, 2026"
-      month = MONTHS[g1.toLowerCase()]!;
-      day = Number(g2);
-    } else if (/[a-z]/i.test(g2)) {
-      // Day first: "28 November 2026"
-      day = Number(g1);
-      month = MONTHS[g2.toLowerCase()]!;
+    let ambiguous = false;
+    if (a > 12 && b <= 12) {
+      day = a;
+      month = b;
+    } else if (b > 12 && a <= 12) {
+      day = b;
+      month = a;
+    } else if (a <= 12 && b <= 12) {
+      ambiguous = a !== b;
+      day = dayFirst ? a : b;
+      month = dayFirst ? b : a;
     } else {
-      // Numeric "28/11/2026"
-      day = Number(g1);
-      month = Number(g2);
+      return { iso: null, confidence: "low", reason: "Invalid day or month value.", needsConfirmation: true };
     }
-
-    if (
-      !Number.isFinite(month) ||
-      month < 1 ||
-      month > 12 ||
-      !Number.isFinite(day) ||
-      day < 1 ||
-      day > 31
-    ) {
-      return { iso: null, confidence: "low", reason: "Invalid day or month value." };
+    const iso = calendarIso(year, month, day);
+    if (!iso) return NOT_A_DAY;
+    if (ambiguous) {
+      return {
+        iso,
+        confidence: "low",
+        reason: `"${numeric[0]}" could be read either way; it was read ${dayFirst ? "day first" : "month first"}, as in your settings. Check the order the issuer uses.`,
+        needsConfirmation: true,
+      };
     }
-    const iso = `${yr}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
-    if (!isIsoDate(iso)) {
-      return { iso: null, confidence: "low", reason: "Resulting date is not a real calendar day." };
-    }
-    return { iso, confidence: "high", reason: null };
+    return { iso, confidence: "high", reason: null, needsConfirmation: false };
   }
 
   // "15 November" / "November 15" (no year) -> ambiguous year.
-  const noYear =
-    /(\d{1,2})(?:st|nd|rd|th)?\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*/i.exec(
-      text,
-    ) ||
-    /(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\s+(\d{1,2})(?:st|nd|rd|th)?/i.exec(
-      text,
-    );
-  if (noYear) {
+  if (DM_RE.test(text) || MD_RE.test(text)) {
     return {
       iso: null,
       confidence: "medium",
       reason: "A day and month are given but no year, so the date is ambiguous.",
+      needsConfirmation: true,
     };
   }
 
   // Numeric without year "15/11" is too ambiguous across locales -> refuse.
-  if (/^\d{1,2}[\/\-.]\d{1,2}$/.test(text)) {
+  if (/^\d{1,2}[/\-.]\d{1,2}$/.test(text)) {
     return {
       iso: null,
       confidence: "low",
       reason: "Day/month without a year is ambiguous.",
+      needsConfirmation: true,
     };
   }
 
   // Relative phrases we can never resolve without a starting date.
   if (
-    /within\s+\d+\s+(working|business|calendar)?\s*days?/i.test(text) ||
+    /within\s+(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|fifteen|thirty)\s+(?:working|business|calendar)?\s*(?:days?|weeks?|months?)/i.test(text) ||
     /by\s+the\s+end\s+of/i.test(text) ||
-    /\bnext\s+(week|month|semester)\b/i.test(text) ||
-    /\bsoon\b|\bshortly\b|\btba\b|\bto be (announced|confirmed)\b/i.test(text)
+    /\bnext\s+(week|month|semester|term)\b/i.test(text) ||
+    /\bsoon\b|\bshortly\b|\btba\b|\btbd\b|\bto be (announced|confirmed|notified)\b/i.test(text)
   ) {
     return {
       iso: null,
       confidence: "low",
       reason: "Relative or unspecified timing; no reliable calendar date can be derived.",
+      needsConfirmation: true,
     };
   }
 
@@ -251,6 +286,7 @@ export function normaliseDateExpression(
     iso: null,
     confidence: "low",
     reason: "Could not normalise this expression to an unambiguous date.",
+    needsConfirmation: true,
   };
 }
 

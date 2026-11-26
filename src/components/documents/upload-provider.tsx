@@ -17,8 +17,7 @@ import {
   runPipeline,
   reanalyzeDocument,
 } from "@/lib/documents/pipeline";
-import { deleteDocument, deleteTask, updateDocument } from "@/lib/storage/repositories";
-import { listTasks } from "@/lib/storage/repositories";
+import { removeDocumentCascade, updateDocument } from "@/lib/storage/repositories";
 import { uid } from "@/lib/utils";
 import { useToast } from "@/components/ui/toast";
 import { useDocuments } from "@/hooks/useStore";
@@ -30,7 +29,8 @@ interface UploadContextValue {
   uploadText: (text: string, title?: string) => string | null;
   cancelUpload: (docId: string) => void;
   retryAnalysis: (doc: StoredDocument) => Promise<void>;
-  removeDocument: (doc: StoredDocument) => Promise<void>;
+  /** Delete a document and (unless `keepTasks` is set) the tasks created from it. */
+  removeDocument: (doc: StoredDocument, opts?: { keepTasks?: boolean }) => Promise<void>;
 }
 
 const UploadContext = createContext<UploadContextValue | null>(null);
@@ -138,14 +138,14 @@ export function UploadProvider({ children }: { children: ReactNode }) {
   );
 
   const removeDocument = useCallback(
-    async (doc: StoredDocument) => {
+    async (doc: StoredDocument, opts: { keepTasks?: boolean } = {}) => {
       controllers.current.get(doc.id)?.abort();
-      // Remove tasks that reference this document.
-      const tasks = await listTasks();
-      const linked = tasks.filter((t) => t.documentId === doc.id);
-      await Promise.all(linked.map((t) => deleteTask(t.id)));
-      await deleteDocument(doc.id);
-      toast(`Removed "${doc.name}".`, "success");
+      try {
+        await removeDocumentCascade(doc.id, opts);
+        toast(`Removed "${doc.name}".`, "success");
+      } catch {
+        toast(`Couldn't remove "${doc.name}". Nothing was deleted.`, "error");
+      }
     },
     [toast],
   );

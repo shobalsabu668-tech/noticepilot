@@ -86,12 +86,14 @@ export async function restoreBackup(
 
   await db.transaction(
     "rw",
-    [db.documents, db.tasks, db.conversations, db.settings],
+    [db.documents, db.tasks, db.conversations, db.settings, db.files],
     async () => {
       if (mode === "replace") {
         await db.documents.clear();
         await db.tasks.clear();
         await db.conversations.clear();
+        // Backups don't carry original files, so the old ones would be orphans.
+        await db.files.clear();
         if (!backup.settings) await db.settings.delete(SETTINGS_KEY);
       }
       await db.documents.bulkPut(documents);

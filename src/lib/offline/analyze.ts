@@ -72,6 +72,8 @@ interface Ctx {
   title: string;
   organisation: string | null;
   issue: IssueRef | null;
+  /** Set when more tasks were found than MAX_OFFLINE_TASKS. */
+  tasksTruncated?: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -769,6 +771,9 @@ function priorityFor(today: DateParts, dueIso: string | null, hint: number): Pri
   return order[level]!;
 }
 
+/** Most tasks the offline reader suggests; past this, the user is told some were left out. */
+export const MAX_OFFLINE_TASKS = 40;
+
 function extractTasks(ctx: Ctx): SuggestedTask[] {
   const drafts: TaskDraft[] = [];
   for (const seg of ctx.segments) {
@@ -791,7 +796,10 @@ function extractTasks(ctx: Ctx): SuggestedTask[] {
       continue;
     }
     drafts.push(draft);
-    if (drafts.length >= 18) break;
+    if (drafts.length >= MAX_OFFLINE_TASKS) {
+      ctx.tasksTruncated = true;
+      break;
+    }
   }
   return drafts.map((d) => ({
     id: uid("suggest"),
@@ -1295,6 +1303,24 @@ function buildSummary(
 
 const ISSUE_LABEL = /(?:^|\b)(?:date(?:d)?(?:\s+of\s+(?:issue|notice))?|issue\s+date|issued\s+on|released)\s*[:.-]?\s*$/i;
 
+/**
+ * True when most letters in the text are not Latin script (e.g. a notice in
+ * Hindi or Tamil). Short texts are not judged.
+ */
+export function mostlyNotEnglish(chunks: TextChunk[]): boolean {
+  let letters = 0;
+  let latin = 0;
+  for (const c of chunks) {
+    for (const ch of c.text) {
+      if (/\p{L}/u.test(ch)) {
+        letters++;
+        if (/[A-Za-z]/.test(ch)) latin++;
+      }
+    }
+  }
+  return letters >= 200 && latin / letters < 0.6;
+}
+
 export function analyzeOffline(
   input: OfflineAnalyzeInput,
   options: OfflineAnalyzeOptions = {},
@@ -1356,6 +1382,34 @@ export function analyzeOffline(
   const requiredDocuments = extractRequiredDocuments(ctx);
   const eligibility = extractEligibility(ctx);
   const attentionItems = extractAttention(ctx, dates, tasks, fees);
+  const first = segments[0];
+  if (first && ctx.tasksTruncated) {
+    attentionItems.unshift({
+      id: uid("attn"),
+      title: "More tasks than shown",
+      description: `This document has more instructions than the offline reader lists (it stops at ${MAX_OFFLINE_TASKS}). Check the Source Document tab for the rest, or analyse it with AI.`,
+      severity: "medium",
+      source: sourceFor(ctx, first),
+    });
+  }
+  const firstChunk = chunks.find((c) => c.text.trim());
+  if (firstChunk && mostlyNotEnglish(chunks)) {
+    // Non-Latin text yields few or no segments, so quote the start of the text directly.
+    const opening = normaliseWhitespace(firstChunk.text).slice(0, 120);
+    attentionItems.unshift({
+      id: uid("attn"),
+      title: "Document isn't mainly in English",
+      description:
+        "The offline reader understands English notices only, so it may have missed dates, fees and tasks written in another language. Analyse this document with AI (Gemini) for a full reading, and check the original.",
+      severity: "high",
+      source: {
+        page: input.format === "pdf" ? firstChunk.page : null,
+        section: null,
+        quote: opening,
+        verified: true,
+      },
+    });
+  }
   const importantInformation = extractImportantInfo(ctx, bySegment, fees);
   const examDates = dates.filter((d) => d.type === "examination").length;
   const category = classifyCategory(segments, title, examDates);

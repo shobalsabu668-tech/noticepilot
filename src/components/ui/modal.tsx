@@ -5,6 +5,7 @@ import {
   useRef,
   type ReactNode,
 } from "react";
+import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 import { cn } from "@/lib/utils";
 
@@ -39,10 +40,13 @@ export function Modal({
   }, [open, onClose]);
 
   if (!open) return null;
+  // Render at the document root: an ancestor with a transform (a card that
+  // lifts on hover, a page transition) would otherwise trap the fixed overlay.
+  if (typeof document === "undefined") return null;
 
   const sizes = { sm: "max-w-sm", md: "max-w-lg", lg: "max-w-2xl" };
 
-  return (
+  return createPortal(
     <div
       className="fixed inset-0 z-50 flex items-end justify-center bg-ink-950/45 p-0 backdrop-blur-[3px] animate-fade-in sm:items-center sm:p-4"
       onMouseDown={(e) => {
@@ -79,6 +83,7 @@ export function Modal({
           </div>
         )}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

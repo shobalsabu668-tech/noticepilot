@@ -147,6 +147,17 @@ export interface TextChunk {
   order: number;
 }
 
+/** The original uploaded file, stored locally so citations can be checked against it. */
+export interface StoredFile {
+  /** Same as the document id. */
+  id: string;
+  name: string;
+  mimeType: string;
+  size: number;
+  blob: Blob;
+  storedAt: number;
+}
+
 export interface StoredDocument {
   id: string;
   name: string;
@@ -193,7 +204,8 @@ export interface Settings {
   displayName: string;
   timezone: string;
   dateFormat: "dd/mm/yyyy" | "mm/dd/yyyy" | "iso";
-  theme: "light" | "dark" | "system";
+  /** Tesseract language code(s) for OCR, e.g. "eng" or "eng+hin". */
+  ocrLanguage?: string;
   notifications: {
     inApp: boolean;
     browser: boolean;
@@ -220,6 +232,9 @@ export interface ChatMessage {
   uncertainty?: string | null;
   error?: boolean;
   pending?: boolean;
+  engine?: AnalysisEngine;
+  grounded?: boolean;
+  unmatchedQuotes?: number;
 }
 
 export interface ChatResult {
@@ -227,7 +242,10 @@ export interface ChatResult {
   generalOnly: boolean;
   uncertainty: string | null;
   sources: ChatSource[];
+  /** True only when at least one quote in the answer was found in the document. */
   grounded: boolean;
+  /** Quotes the model gave that could not be found in the document (and were dropped). */
+  unmatchedQuotes?: number;
   /** Produced by Gemini ("ai") or by quoting matching passages ("offline"). */
   engine?: AnalysisEngine;
 }

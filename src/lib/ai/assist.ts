@@ -3,9 +3,19 @@
 import type { AnalysisResult, ChatResult, DocumentConflict, StoredDocument, TextChunk } from "@/types";
 import { getSettings } from "@/lib/storage/repositories";
 import { analyzeOffline } from "@/lib/offline/analyze";
-import { answerOffline } from "@/lib/offline/answer";
+import { answerOffline, looksLikeFollowUp } from "@/lib/offline/answer";
+import { retrieveRelevantChunks } from "@/lib/retrieval/lexical";
+import { MAX_CHAT_EXCERPTS, MAX_CHAT_HISTORY, MAX_CHAT_TEXT_CHARS } from "@/lib/validation/apiSchemas";
 import { compareOffline } from "@/lib/offline/compare";
-import { ApiError, checkAiStatus, requestAnalysis, requestChat, requestCompare, type AiStatus } from "./clientApi";
+import {
+  ApiError,
+  checkAiStatus,
+  requestAnalysis,
+  requestChat,
+  requestCompare,
+  type AiStatus,
+  type ChatExcerptRequest,
+} from "./clientApi";
 
 /**
  * Client-side orchestration: use Gemini when it is configured, and fall back
@@ -58,10 +68,12 @@ export async function analyzeBest(req: AnalyzeRequest): Promise<AnalysisResult> 
   if (ai.available) {
     await req.onAiStart?.();
     try {
+      const { dayFirst } = await offlineOptions();
       const result = await requestAnalysis({
         chunks: req.chunks,
         format: req.format,
         metadata: req.metadata ?? null,
+        dayFirst,
         signal: req.signal,
       });
       return { ...result, engine: "ai", engineNote: null };
@@ -77,22 +89,74 @@ export async function analyzeBest(req: AnalyzeRequest): Promise<AnalysisResult> 
   return analyzeLocally(req);
 }
 
-/** Answer with Gemini when available; otherwise quote the matching passages. */
-export async function askDocuments(question: string, documents: StoredDocument[]): Promise<ChatResult> {
-  const ai = await getAiStatus();
-  if (ai.available) {
-    try {
-      return { ...(await requestChat({ question, documents })), engine: "ai" };
-    } catch (err) {
-      const offline = answerOffline(question, documents);
-      const note =
-        err instanceof ApiError && err.status === 503
-          ? null
-          : `Gemini didn't answer (${errorMessage(err)}), so this answer quotes your document directly.`;
-      return { ...offline, uncertainty: note ?? offline.uncertainty };
-    }
+export interface ChatTurn {
+  role: "user" | "assistant";
+  content: string;
+}
+
+const EXCERPTS_PER_QUESTION = 8;
+
+/**
+ * The passages most relevant to a question, picked in the browser so only
+ * these (not the whole document) are sent to the server. Stays inside the
+ * route's size limits.
+ */
+export function selectExcerpts(query: string, documents: StoredDocument[]): ChatExcerptRequest[] {
+  const out: ChatExcerptRequest[] = [];
+  let total = 0;
+  for (const r of retrieveRelevantChunks(query, documents, MAX_CHAT_EXCERPTS)) {
+    if (out.length >= EXCERPTS_PER_QUESTION) break;
+    if (total + r.text.length > MAX_CHAT_TEXT_CHARS) continue;
+    total += r.text.length;
+    out.push({
+      documentId: r.documentId,
+      documentName: r.documentName,
+      chunkId: r.chunkId,
+      page: r.page,
+      section: r.section,
+      text: r.text,
+    });
   }
-  return answerOffline(question, documents);
+  return out;
+}
+
+/**
+ * Answer with Gemini when available; otherwise quote the matching passages.
+ * `history` (oldest first) lets follow-ups such as "and the fee for that?"
+ * borrow the subject of the previous question.
+ */
+export async function askDocuments(
+  question: string,
+  documents: StoredDocument[],
+  history: ChatTurn[] = [],
+): Promise<ChatResult> {
+  const previousQuestion = [...history].reverse().find((m) => m.role === "user")?.content ?? null;
+  const offline = () => answerOffline(question, documents, { previousQuestion });
+
+  const ai = await getAiStatus();
+  if (!ai.available) return offline();
+
+  const query = previousQuestion && looksLikeFollowUp(question) ? `${previousQuestion} ${question}` : question;
+  const excerpts = selectExcerpts(query, documents);
+  // Nothing in the documents matches: the offline reader may still answer
+  // from the analysis (dates, fees…), and Gemini would have nothing to cite.
+  if (excerpts.length === 0) return offline();
+
+  try {
+    const result = await requestChat({
+      question,
+      excerpts,
+      history: history.slice(-MAX_CHAT_HISTORY).map((m) => ({ role: m.role, content: m.content.slice(0, 1500) })),
+    });
+    return { ...result, engine: "ai" };
+  } catch (err) {
+    const fallback = offline();
+    const note =
+      err instanceof ApiError && err.status === 503
+        ? null
+        : `Gemini didn't answer (${errorMessage(err)}), so this answer quotes your document directly.`;
+    return { ...fallback, uncertainty: note ?? fallback.uncertainty };
+  }
 }
 
 export interface CompareOutcome {

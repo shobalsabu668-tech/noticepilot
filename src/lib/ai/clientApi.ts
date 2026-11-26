@@ -59,6 +59,7 @@ export async function requestAnalysis(opts: {
   chunks: TextChunk[];
   format: "pdf" | "docx" | "txt" | "image";
   metadata?: { author?: string; title?: string; producer?: string } | null;
+  dayFirst?: boolean;
   signal?: AbortSignal;
 }): Promise<AnalysisResult> {
   const payload = await postJson<{ result: AnalysisResult }>(
@@ -73,30 +74,38 @@ export async function requestAnalysis(opts: {
       })),
       format: opts.format,
       metadata: opts.metadata ?? null,
+      dayFirst: opts.dayFirst ?? true,
     },
     opts.signal,
   );
   return payload.result;
 }
 
+export interface ChatExcerptRequest {
+  documentId: string;
+  documentName: string;
+  chunkId: string;
+  page: number | null;
+  section: string | null;
+  text: string;
+}
+
+/** Ask Gemini about the given excerpts only (selected in the browser). */
 export async function requestChat(opts: {
   question: string;
-  documents: StoredDocument[];
+  excerpts: ChatExcerptRequest[];
+  history?: { role: "user" | "assistant"; content: string }[];
+  signal?: AbortSignal;
 }): Promise<ChatResult> {
-  const payload = await postJson<{ result: ChatResult }>("/api/chat", {
-    question: opts.question,
-    documents: opts.documents.map((d) => ({
-      id: d.id,
-      name: d.name,
-      chunks: d.chunks.map((c) => ({
-        id: c.id,
-        page: c.page,
-        section: c.section,
-        text: c.text,
-        order: c.order,
-      })),
-    })),
-  });
+  const payload = await postJson<{ result: ChatResult }>(
+    "/api/chat",
+    {
+      question: opts.question,
+      excerpts: opts.excerpts,
+      history: opts.history ?? [],
+    },
+    opts.signal,
+  );
   return payload.result;
 }
 

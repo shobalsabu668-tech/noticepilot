@@ -22,6 +22,34 @@ All six confirmed issues below have been fixed and verified.
 
 Verification after the fixes: typecheck and production build pass. Vitest passes 90/90, and also passes when run under `America/Los_Angeles` and `Pacific/Kiritimati`. Playwright passes 20/20 on desktop and mobile. That includes new end-to-end tests for backup export and restore, rejection of a damaged backup, cancelling a stuck upload, and reminder delivery.
 
+## Weakness review (27 November 2026)
+
+A second review found the issues below. All were fixed on 27 November 2026, apart from the parts marked as limits.
+
+The work is in git. The baseline commit `d71b752` is the state before these fixes; run `git diff d71b752` to see them.
+
+| # | Weakness | Status | What changed |
+| --- | --- | --- | --- |
+| 1 | Next 15.1.6 / React 19.0.0 open to React2Shell RCE (CVE-2025-55182) | Fixed | Next 15.5.29 and React 19.0.9 (Next's 15.1 line stopped getting patches in January 2026). mammoth 1.13, zod 4, postcss override ≥ 8.5.33, vitest 4.1.12 and Playwright 1.65 were also upgraded. `pnpm audit` reports no known vulnerabilities. |
+| 2 | Quote check passed wrong dates, amounts and negations | Fixed | [`quoteVerify.ts`](src/lib/extraction/quoteVerify.ts): words must appear in order within a compact stretch. Numbers and months must match exactly, and negations must agree, including one just before the quote. |
+| 3 | Gemini task and fee due dates used as given | Fixed | They must match a date written in the source quote or the document. Otherwise a task is flagged and a fee date is dropped. Dates with unverified quotes are flagged. |
+| 4 | Date parser: "marks" read as March, invalid ISO dates accepted, day/month order ignored | Fixed | Months must be whole words, ISO dates must be real days, and the Settings date order is used and flagged when ambiguous. `15.11.26` and `2026/11/15` are now read too. |
+| 5 | Demo dates fixed to 24 Nov – 5 Dec 2026 | Fixed | Dates are relative to today. A demo loaded earlier is moved forward when the app opens. |
+| 6 | Re-analysis made "Approve all" duplicate tasks | Fixed | Suggestion ids carry over ([`suggestions.ts`](src/lib/tasks/suggestions.ts)), and approving checks for an existing task. |
+| 7 | One-click document delete also removed its tasks | Fixed | A confirmation dialog shows the task count and offers to keep the tasks. The delete runs in one transaction and also removes the original file and saved chats. |
+| 8 | "Approve all" approved flagged items | Fixed | Bulk approval and setup preselection skip flagged items. |
+| 9 | Rate limits bypassed by spoofing X-Forwarded-For | Fixed | Clients are identified by `x-real-ip` (Vercel), CF-Connecting-IP (opt-in) or the proxy-appended XFF entry. A global per-minute cap was added, retries count, and JSON arrays are capped. |
+| 10 | Chat issues | Fixed | Only selected excerpts are sent, and follow-ups get history. Ungrounded answers are flagged, retrieval uses stemming, and conversations are saved. |
+| 11 | AI comparison saw only summaries; same-name files collided | Fixed | Document text is sent within a budget, documents are referenced as D1, D2… and quotes are verified. |
+| 12 | OCR issues | Fixed | Scanned pages inside typed PDFs are OCR'd, with one OCR worker per document. The OCR language is a setting, and the worker and core are self-hosted. **PDF upload was broken**: the pdf.js worker import gave pdf.js code instead of a URL ("Invalid workerSrc type"). The worker is now served from `/pdfjs`, and an e2e test uploads a real PDF. |
+| 13 | Reminders: one-shot only, nothing when overdue | Fixed | Reminders now fire within the lead time, on the day, and once when overdue. Calendar events carry alarms and DTEND, lines are folded, and undated tasks are skipped. |
+| 14 | Data could be evicted | Fixed (limit: no sync, no encryption) | The app requests persistent storage and shows its status. It records the last backup and reminds weekly. Clear-all now also removes settings, originals and reminder history. Settings includes a note for shared computers. |
+| 15 | Original file not kept | Fixed | Originals are stored in IndexedDB (schema v2, `files` table). The Source tab shows the PDF page (pdf.js canvas) or the image, with a download link. |
+| 16 | Offline reader limits | Fixed (limit: English only) | The task cap rose from 18 to 40 with a note when it's reached. Priority rises as deadlines near. Non-English documents are flagged. |
+| — | No git, dead code, no security headers | Fixed | Git repository added. Removed: theme setting, empty `finally`, unused `jsonError`. The conversations table is now used. CSP and other security headers are set in `next.config.mjs`. |
+
+Verification on 27 November 2026: typecheck and production build pass. Vitest passes 225 tests. Playwright passes 40 with 6 skipped by design (3 workers). OCR under the CSP was checked by uploading an image and a mixed typed/scanned PDF.
+
 ## Test results (original review)
 
 | Check | Result |

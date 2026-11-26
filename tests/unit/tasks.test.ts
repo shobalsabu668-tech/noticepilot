@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { filterTasks, sortTasks } from "@/lib/tasks/logic";
+import { effectivePriority, filterTasks, sortTasks } from "@/lib/tasks/logic";
 import type { Task } from "@/types";
 
 // Freeze "now" so the suite never depends on the day it runs.
@@ -88,5 +88,27 @@ describe("task sorting", () => {
     ];
     const r = sortTasks(tasks, "priority");
     expect(r.map((t) => t.id)).toEqual(["urgent", "high", "low"]);
+  });
+});
+
+describe("effectivePriority", () => {
+  const at = new Date("2026-11-20T06:00:00Z");
+  const t = (priority: "low" | "medium" | "high" | "urgent", dueDate: string | null, status: "open" | "completed" = "open") => ({
+    priority,
+    dueDate,
+    status,
+  });
+
+  it("raises a priority as the deadline gets close", () => {
+    expect(effectivePriority(t("low", "2026-12-20"), at, "UTC")).toBe("low");
+    expect(effectivePriority(t("low", "2026-11-22"), at, "UTC")).toBe("high");
+    expect(effectivePriority(t("medium", "2026-11-20"), at, "UTC")).toBe("urgent");
+    expect(effectivePriority(t("low", "2026-11-18"), at, "UTC")).toBe("urgent");
+  });
+
+  it("never lowers a priority and leaves finished or undated tasks alone", () => {
+    expect(effectivePriority(t("urgent", "2026-12-20"), at, "UTC")).toBe("urgent");
+    expect(effectivePriority(t("low", "2026-11-20", "completed"), at, "UTC")).toBe("low");
+    expect(effectivePriority(t("low", null), at, "UTC")).toBe("low");
   });
 });

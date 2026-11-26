@@ -1,8 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   AI_ROUTE_POLICIES,
+  clientKey,
   consume,
   guardAiRequest,
+  MAX_JSON_ARRAY_LENGTH,
+  reserveExtraProviderCall,
   reserveProviderCall,
   resetAiGuardState,
 } from "@/lib/api/aiGuard";
@@ -111,5 +114,66 @@ describe("reserveProviderCall", () => {
     expect(reserveProviderCall("analyze", now)).toBeNull();
     expect(reserveProviderCall("chat", now)?.status).toBe(503);
     expect(reserveProviderCall("chat", Date.UTC(2026, 10, 26, 0, 0, 1))).toBeNull();
+  });
+});
+
+describe("global per-minute cap", () => {
+  const original = process.env.AI_GLOBAL_PER_MINUTE_LIMIT;
+  beforeEach(() => {
+    resetAiGuardState();
+    process.env.AI_GLOBAL_PER_MINUTE_LIMIT = "2";
+  });
+  afterEach(() => {
+    if (original === undefined) delete process.env.AI_GLOBAL_PER_MINUTE_LIMIT;
+    else process.env.AI_GLOBAL_PER_MINUTE_LIMIT = original;
+  });
+
+  it("limits bursts across all clients and frees up after a minute", () => {
+    const now = Date.UTC(2026, 10, 25, 12);
+    expect(reserveProviderCall("chat", now)).toBeNull();
+    expect(reserveExtraProviderCall("analyze", now + 1)).toBe(true);
+    const busy = reserveProviderCall("chat", now + 2);
+    expect(busy?.status).toBe(503);
+    expect(busy?.headers.get("Retry-After")).toBe("60");
+    expect(reserveProviderCall("chat", now + 60_001)).toBeNull();
+  });
+});
+
+describe("clientKey", () => {
+  const withHeaders = (headers: Record<string, string>) =>
+    new Request("http://localhost/api/chat", { method: "POST", headers });
+
+  it("ignores the client-chosen part of X-Forwarded-For", () => {
+    const spoofed = withHeaders({ "x-forwarded-for": "1.1.1.1, 2.2.2.2, 198.51.100.9" });
+    expect(clientKey(spoofed, {})).toBe("198.51.100.9");
+    const again = withHeaders({ "x-forwarded-for": "9.9.9.9, 198.51.100.9" });
+    expect(clientKey(again, {})).toBe("198.51.100.9");
+  });
+
+  it("honours more trusted proxy hops", () => {
+    const req = withHeaders({ "x-forwarded-for": "6.6.6.6, 198.51.100.9, 10.0.0.2" });
+    expect(clientKey(req, { AI_TRUSTED_PROXY_HOPS: "2" })).toBe("198.51.100.9");
+  });
+
+  it("uses the platform address on Vercel", () => {
+    const req = withHeaders({ "x-forwarded-for": "6.6.6.6", "x-real-ip": "203.0.113.50" });
+    expect(clientKey(req, { VERCEL: "1" })).toBe("203.0.113.50");
+  });
+
+  it("uses cf-connecting-ip only when told to trust it", () => {
+    const req = withHeaders({ "cf-connecting-ip": "203.0.113.77", "x-forwarded-for": "10.0.0.1" });
+    expect(clientKey(req, {})).toBe("10.0.0.1");
+    expect(clientKey(req, { AI_TRUST_CF_CONNECTING_IP: "1" })).toBe("203.0.113.77");
+  });
+});
+
+describe("JSON array cap", () => {
+  beforeEach(() => resetAiGuardState());
+
+  it("rejects an oversized array before schema validation", async () => {
+    const body = JSON.stringify({ chunks: Array.from({ length: MAX_JSON_ARRAY_LENGTH + 1 }, () => 0) });
+    const res = await guardAiRequest(request(body), "chat");
+    expect(res.ok).toBe(false);
+    if (!res.ok) expect(res.response.status).toBe(413);
   });
 });

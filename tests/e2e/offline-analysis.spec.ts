@@ -60,8 +60,15 @@ test.describe("Offline analysis of your own documents", () => {
     await expect(page.getByText("Documents to bring")).toBeVisible();
 
     await page.getByRole("tab", { name: /Action Checklist/ }).click();
-    await page.getByRole("button", { name: /Approve all/ }).click();
-    await expect(page.getByText(/Added \d+ tasks to your dashboard/)).toBeVisible();
+    // The conditional renewal-form task is flagged "needs confirmation", so there is
+    // no bulk button for a single unflagged item: each one is approved on its own.
+    await expect(page.getByRole("button", { name: /Approve (all|\d+ confirmed)/ })).toHaveCount(0);
+    await expect(page.getByText("needs confirmation")).toHaveCount(1);
+    const feeCard = page
+      .getByText("Pay hostel fee at the accounts office (₹45,000)")
+      .locator("xpath=ancestor::div[.//button[normalize-space()='Approve']][1]");
+    await feeCard.getByRole("button", { name: "Approve", exact: true }).click();
+    await expect(page.getByText("Task added to your dashboard.")).toBeVisible();
 
     await page.goto("/app/tasks");
     await expect(page.getByText("Pay hostel fee at the accounts office (₹45,000)")).toBeVisible();

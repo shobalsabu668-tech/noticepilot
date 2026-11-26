@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Task } from "@/types";
 import { actionLabel, addDays, buildPlan, formatPlanDay, leadDaysFor } from "@/lib/plan/buildPlan";
-import { buildDemoDocument, buildDemoTasks } from "@/lib/demo/seed";
+import { buildDemoDocument, buildDemoTasks, DEMO_WRITTEN_FOR_DATE } from "@/lib/demo/seed";
 
 // Wednesday 25 November 2026.
 const NOW = new Date("2026-11-25T12:00:00Z");
@@ -87,8 +87,8 @@ describe("buildPlan", () => {
   });
 
   it("adds exam days from documents with what to bring, skipping range ends", () => {
-    const doc = buildDemoDocument();
-    const plan = buildPlan({ tasks: buildDemoTasks(), documents: [doc] }, at);
+    const doc = buildDemoDocument(DEMO_WRITTEN_FOR_DATE);
+    const plan = buildPlan({ tasks: buildDemoTasks(DEMO_WRITTEN_FOR_DATE), documents: [doc] }, at);
     const exam = plan.items.find((i) => i.kind === "exam");
     expect(exam).toMatchObject({
       title: "IA examinations",
@@ -101,7 +101,7 @@ describe("buildPlan", () => {
   });
 
   it("summarises the plan in one readable paragraph", () => {
-    const plan = buildPlan({ tasks: buildDemoTasks(), documents: [buildDemoDocument()] }, at);
+    const plan = buildPlan({ tasks: buildDemoTasks(DEMO_WRITTEN_FOR_DATE), documents: [buildDemoDocument(DEMO_WRITTEN_FOR_DATE)] }, at);
     expect(plan.summary).toBe(
       "3 tasks and 1 exam from 1 document. 1 is already overdue. " +
         "First up: Complete IA registration on the student portal (was due Tue 24 Nov). " +
@@ -110,15 +110,15 @@ describe("buildPlan", () => {
   });
 
   it("phrases an exam as the first thing to start revising for", () => {
-    const doc = buildDemoDocument();
+    const doc = buildDemoDocument(DEMO_WRITTEN_FOR_DATE);
     const plan = buildPlan({ tasks: [], documents: [doc] }, at);
     expect(plan.nextUp?.kind).toBe("exam");
     expect(plan.summary).toBe("1 exam from 1 document. First up: start revising for the IA examinations (Sat 28 Nov).");
   });
 
   it("can be limited to particular documents", () => {
-    const doc = buildDemoDocument();
-    const tasks = [...buildDemoTasks(), task("manual", "Buy stationery", "2026-11-26")];
+    const doc = buildDemoDocument(DEMO_WRITTEN_FOR_DATE);
+    const tasks = [...buildDemoTasks(DEMO_WRITTEN_FOR_DATE), task("manual", "Buy stationery", "2026-11-26")];
     const scoped = buildPlan({ tasks, documents: [doc] }, { ...at, documentIds: [], includeManualTasks: false });
     expect(scoped.items).toEqual([]);
     expect(scoped.summary).toMatch(/Nothing to plan yet/);

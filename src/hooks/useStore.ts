@@ -4,7 +4,7 @@ import {
   getSettings,
   listDocuments,
   listTasks,
-  saveSettings,
+  patchSettings,
 } from "@/lib/storage/repositories";
 import { useLiveQuery } from "./useLiveQuery";
 
@@ -12,7 +12,7 @@ export const DEFAULT_SETTINGS: Settings = {
   displayName: "",
   timezone: DEFAULT_SETTINGS_TIMEZONE,
   dateFormat: "dd/mm/yyyy",
-  theme: "light",
+  ocrLanguage: "eng",
   notifications: {
     inApp: true,
     browser: false,
@@ -41,7 +41,7 @@ export function useSettings(): {
   return {
     settings: resolved,
     updateSettings: (patch) => {
-      void saveSettings({ ...resolved, ...patch });
+      void patchSettings(patch, DEFAULT_SETTINGS);
     },
   };
 }
